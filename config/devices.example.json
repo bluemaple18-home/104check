@@ -1,0 +1,19 @@
+{
+  "targets": [
+    {
+      "id": "iphone",
+      "names": [
+        "ExampleBeacon",
+        "ExampleBeacon.local"
+      ],
+      "role": "primary"
+    },
+    {
+      "id": "macbook_air",
+      "names": [
+        "範例使用者的 MacBook Air"
+      ],
+      "role": "secondary"
+    }
+  ]
+}

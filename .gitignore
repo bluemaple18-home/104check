@@ -1,0 +1,5 @@
+.build/
+.swift-cache/
+logs/
+*.log
+.DS_Store
