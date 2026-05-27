@@ -1,0 +1,14 @@
+{
+  "targets": [
+    {
+      "id": "iphone",
+      "names": ["MattPRO17", "MattPRO17.local"],
+      "role": "primary"
+    },
+    {
+      "id": "macbook_air",
+      "names": ["郭家維的 MacBook Air"],
+      "role": "secondary"
+    }
+  ]
+}
