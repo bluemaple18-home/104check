@@ -6,6 +6,8 @@ CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
+export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache/clang"
+
 swift build
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp ".build/debug/presence-native" "$MACOS_DIR/presence-native"

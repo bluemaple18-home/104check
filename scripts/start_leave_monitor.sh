@@ -14,7 +14,7 @@ RSSI_THRESHOLD="${RSSI_THRESHOLD:--60}"
 
 mkdir -p "$LOG_DIR"
 
-if /usr/bin/pgrep -fal "$PROJECT_DIR/PresenceNative.app/Contents/MacOS/presence-native --monitor" >/dev/null 2>&1; then
+if /usr/bin/pgrep -x presence-native >/dev/null 2>&1; then
   printf 'leave_monitor_already_running target=%s\n' "$TARGET"
   exit 0
 fi
