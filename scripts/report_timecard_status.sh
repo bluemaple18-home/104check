@@ -50,12 +50,28 @@ with open(path, "a", encoding="utf-8") as file:
 PY
 }
 
+notify_local() {
+  local title="104check ${EVENT} ${STATUS}"
+  local message="${REASON:-$DETAIL}"
+  if [[ -z "$message" ]]; then
+    message="$DETAIL"
+  fi
+  if [[ -z "$message" ]]; then
+    message="$STATUS"
+  fi
+
+  /usr/bin/osascript \
+    -e 'display notification "'"${message//\"/\\\"}"'" with title "'"${title//\"/\\\"}"'"' \
+    >/dev/null 2>&1 || true
+}
+
 if [[ "$STATUS" == "failure" && -z "$REASON" ]]; then
   REASON="script_error"
 fi
 
 if [[ -z "$TIMECARD_REPORT_BIN" || ! -x "$TIMECARD_REPORT_BIN" ]]; then
   write_fallback_log "missing_report_bin" "missing executable: ${TIMECARD_REPORT_BIN:-<unset>}"
+  notify_local
   exit 0
 fi
 
@@ -71,7 +87,9 @@ if ! output="$(
     2>&1
 )"; then
   write_fallback_log "report_failed" "$output"
+  notify_local
   exit 0
 fi
 
+write_fallback_log "reported" "$output"
 printf '%s\n' "$output"

@@ -29,6 +29,74 @@ RESULT="{}"
 CONFIRM_RESULT="{}"
 JS_FILE=""
 CONFIRM_JS_FILE=""
+RESULT_WRITTEN=false
+
+write_result() {
+  python3 - "$RESULT_LOG" "$TS" "$EVENT" "$STATUS" "$REASON" "$DETAIL" "$RESULT" "$CONFIRM_RESULT" <<'PY'
+import json
+import sys
+
+path, timestamp, event, status, reason, detail, result_raw, confirm_raw = sys.argv[1:]
+
+try:
+    result = json.loads(result_raw)
+except Exception:
+    result = {
+        "clicked": False,
+        "reason": "invalid_result_json",
+        "raw": result_raw[-2000:],
+    }
+
+try:
+    confirm = json.loads(confirm_raw)
+except Exception:
+    confirm = {
+        "closed": False,
+        "reason": "invalid_confirm_json",
+        "raw": confirm_raw[-2000:],
+    }
+
+record = {
+    "timestamp": timestamp,
+    "event": event,
+    "status": status,
+    "reason": reason,
+    "detail": detail,
+    "result": result,
+    "confirm": confirm,
+}
+
+with open(path, "a", encoding="utf-8") as file:
+    file.write(json.dumps(record, ensure_ascii=False) + "\n")
+PY
+  RESULT_WRITTEN=true
+}
+
+write_fallback_result() {
+  python3 - "$RESULT_LOG" "$TS" "$EVENT" "$STATUS" "$REASON" "$DETAIL" <<'PY'
+import json
+import sys
+
+path, timestamp, event, status, reason, detail = sys.argv[1:]
+record = {
+    "timestamp": timestamp,
+    "event": event,
+    "status": status,
+    "reason": reason,
+    "detail": detail,
+    "result": {
+        "clicked": False,
+        "reason": reason or "script_error",
+        "detail": detail,
+    },
+    "confirm": {},
+}
+
+with open(path, "a", encoding="utf-8") as file:
+    file.write(json.dumps(record, ensure_ascii=False) + "\n")
+PY
+  RESULT_WRITTEN=true
+}
 
 notify_result() {
   TIMECARD_STATUS="$STATUS" \
@@ -45,8 +113,14 @@ cleanup_files() {
 }
 
 on_exit() {
+  local exit_code="$?"
+  set +e
+  if [[ "$RESULT_WRITTEN" != "true" ]]; then
+    write_fallback_result
+  fi
   notify_result
   cleanup_files
+  exit "$exit_code"
 }
 
 trap on_exit EXIT
@@ -121,8 +195,33 @@ close_dialog_payload='
 '
 
 osascript \
-  -e 'tell application "Google Chrome" to activate' \
-  -e 'tell application "Google Chrome" to set URL of active tab of front window to "'"$URL"'"'
+  -e 'tell application "Google Chrome"' \
+  -e 'activate' \
+  -e 'if (count of windows) is 0 then make new window' \
+  -e 'set targetWindow to missing value' \
+  -e 'repeat with windowIndex from 1 to count of windows' \
+  -e 'set w to window windowIndex' \
+  -e 'repeat with tabIndex from 1 to count of tabs of w' \
+  -e 'set t to tab tabIndex of w' \
+  -e 'set tabUrl to URL of t' \
+  -e 'if tabUrl starts with "https://pro.104.com.tw/" or tabUrl starts with "https://bsignin.104.com.tw/" then' \
+  -e 'set targetWindow to w' \
+  -e 'set active tab index of w to tabIndex' \
+  -e 'set index of w to 1' \
+  -e 'exit repeat' \
+  -e 'end if' \
+  -e 'end repeat' \
+  -e 'if targetWindow is not missing value then exit repeat' \
+  -e 'end repeat' \
+  -e 'if targetWindow is missing value then' \
+  -e 'set targetWindow to front window' \
+  -e 'make new tab at end of tabs of targetWindow with properties {URL:"'"$URL"'"}' \
+  -e 'set active tab index of targetWindow to (count of tabs of targetWindow)' \
+  -e 'set index of targetWindow to 1' \
+  -e 'else' \
+  -e 'set URL of active tab of targetWindow to "'"$URL"'"' \
+  -e 'end if' \
+  -e 'end tell'
 
 sleep 5
 
@@ -134,7 +233,21 @@ printf '%s' "$close_dialog_payload" > "$CONFIRM_JS_FILE"
 RESULT="$(
   osascript \
     -e 'set jsSource to read POSIX file "'"$JS_FILE"'"' \
-    -e 'tell application "Google Chrome" to execute active tab of front window javascript jsSource'
+    -e 'tell application "Google Chrome"' \
+    -e 'repeat with windowIndex from 1 to count of windows' \
+    -e 'set w to window windowIndex' \
+    -e 'repeat with tabIndex from 1 to count of tabs of w' \
+    -e 'set t to tab tabIndex of w' \
+    -e 'set tabUrl to URL of t' \
+    -e 'if tabUrl starts with "https://pro.104.com.tw/" or tabUrl starts with "https://bsignin.104.com.tw/" then' \
+    -e 'set active tab index of w to tabIndex' \
+    -e 'set index of w to 1' \
+    -e 'return execute t javascript jsSource' \
+    -e 'end if' \
+    -e 'end repeat' \
+    -e 'end repeat' \
+    -e 'error "104 tab not found"' \
+    -e 'end tell'
 )"
 
 sleep 3
@@ -142,11 +255,25 @@ sleep 3
 CONFIRM_RESULT="$(
   osascript \
     -e 'set jsSource to read POSIX file "'"$CONFIRM_JS_FILE"'"' \
-    -e 'tell application "Google Chrome" to execute active tab of front window javascript jsSource'
+    -e 'tell application "Google Chrome"' \
+    -e 'repeat with windowIndex from 1 to count of windows' \
+    -e 'set w to window windowIndex' \
+    -e 'repeat with tabIndex from 1 to count of tabs of w' \
+    -e 'set t to tab tabIndex of w' \
+    -e 'set tabUrl to URL of t' \
+    -e 'if tabUrl starts with "https://pro.104.com.tw/" or tabUrl starts with "https://bsignin.104.com.tw/" then' \
+    -e 'set active tab index of w to tabIndex' \
+    -e 'set index of w to 1' \
+    -e 'return execute t javascript jsSource' \
+    -e 'end if' \
+    -e 'end repeat' \
+    -e 'end repeat' \
+    -e 'error "104 tab not found"' \
+    -e 'end tell'
 )"
 
 REASON="$(
-  python3 - "$RESULT" <<'PY'
+  python3 - "$RESULT" "$CONFIRM_RESULT" <<'PY'
 import json
 import sys
 
@@ -156,10 +283,18 @@ except Exception:
     print("invalid_result_json")
     raise SystemExit
 
-if payload.get("clicked") is True:
-    print("")
-else:
+try:
+    confirm = json.loads(sys.argv[2])
+except Exception:
+    print("invalid_confirm_json")
+    raise SystemExit
+
+if payload.get("clicked") is not True:
     print(str(payload.get("reason") or "not_clicked"))
+elif confirm.get("closed") is not True:
+    print(str(confirm.get("reason") or "confirm_not_closed"))
+else:
+    print("")
 PY
 )"
 
@@ -171,6 +306,12 @@ else
   DETAIL="clicked=false"
 fi
 
-printf '{"timestamp":"%s","event":"%s","result":%s,"confirm":%s}\n' "$TS" "$EVENT" "$RESULT" "$CONFIRM_RESULT" >> "$RESULT_LOG"
+write_result
 printf '%s\n' "$RESULT"
 printf '%s\n' "$CONFIRM_RESULT"
+
+if [[ "$STATUS" == "success" ]]; then
+  exit 0
+fi
+
+exit 1

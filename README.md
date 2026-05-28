@@ -119,6 +119,30 @@ TIMECARD_REPORT_BIN="${TIMECARD_REPORT_BIN:-$NEWCLAWD_DIR/scripts/send_timecard_
 4. 打卡結果交給 new clawd 回報。
 5. 上班打卡完成後，不持續掃描。
 
+完成判定：
+
+- 只看到 `command_started` 不算完成。
+- `PresenceNative` 會等待打卡腳本結束；腳本 exit code 為 `0` 才會把當天狀態標記為完成。
+- `scripts/punch_104_chrome.sh` 無論成功或失敗都必須寫入 `logs/104_punch.jsonl`，並呼叫通知腳本。
+- 成功需要同時滿足 `clicked=true` 與 `confirm.closed=true`。
+
+104 登入狀態預檢：
+
+```bash
+cd <repo-root>
+bash scripts/install_session_check_launch_agent.sh
+```
+
+這會在平日 `09:05` 與 `17:50` 檢查 Chrome 內的 104 session 是否還活著、打卡按鈕是否可見。預檢不會按打卡；若 session 過期或頁面異常，會提前回報並寫入 `logs/104_session_check.jsonl`。
+
+手動啟動上班偵測：
+
+```bash
+bash scripts/start_arrive_monitor.sh
+```
+
+目前 `start_arrive_monitor.sh` 會啟動整個工作日監測：先等到場後打上班卡，之後持續監控到下班條件成立再打下班卡，完成後自動停止。
+
 下班：
 
 ```bash
@@ -131,6 +155,8 @@ bash scripts/start_leave_monitor.sh
 - 從 `18:00` 起監控 `ExampleBeacon`。
 - 若連續 `10` 分鐘沒有強訊號，觸發 `leave` 打卡。
 - 打卡結果仍交給 new clawd 回報。
+
+下班也使用同一套完成判定：打卡腳本成功結束後，才會標記 `didLeave=true` 並停止監測。
 
 目前 18:00 下班偵測由 Codex app automation 啟動，任務名稱：`104check 18:00 下班偵測`。
 
@@ -148,12 +174,52 @@ bash scripts/install_leave_monitor_launch_agent.sh
 - 這不是 system daemon；如果電腦重開後你還沒登入桌面，agent 不會先跑。
 - `punch_104_chrome.sh` 依賴 Chrome、Apple Events 與使用者 session，所以「未登入桌面就自動打卡」不適合用目前這條路。
 - 若你需要「重開機後完全不用開 Codex，但登入後自動接手」，這套方式可以。
+- 如果 Discord/new clawd 通知失敗，104check 會寫本地 `logs/timecard_notify.jsonl`，並嘗試顯示 macOS 本機通知；不會因通知失敗重打 104，避免重複點卡。
 
 移除：
 
 ```bash
 cd <repo-root>
 bash scripts/uninstall_leave_monitor_launch_agent.sh
+```
+
+若要把早上的上班偵測也交給 macOS 排程，預設平日 `09:00` 啟動：
+
+```bash
+cd <repo-root>
+bash scripts/install_arrive_monitor_launch_agent.sh
+```
+
+可在安裝時改時間：
+
+```bash
+cd <repo-root>
+CHECKIN_HOUR=8 CHECKIN_MINUTE=45 bash scripts/install_arrive_monitor_launch_agent.sh
+```
+
+上班偵測會在偵測到到場後自動停止；若當天一直沒到場，預設最多掃描 `240` 分鐘後停止。可用 `CHECKIN_TIMEOUT_MINUTES` 調整 [start_arrive_monitor.sh](/Users/example/104check/scripts/start_arrive_monitor.sh) 的監測上限。
+
+如果你要防呆，不想只靠 `09:15` 與 `18:00` 那兩個單點觸發，請再安裝工作日守門員：
+
+```bash
+cd <repo-root>
+bash scripts/install_workday_guard_launch_agent.sh
+```
+
+這個 guard 會在已登入的 macOS session 中每 5 分鐘巡檢一次。只要今天還沒完成下班、而監測程序又不在，它就會自動重新拉起整天監測。也就是說，不會因為早上那次剛好錯過，就整天都不再補跑。
+
+移除：
+
+```bash
+cd <repo-root>
+bash scripts/uninstall_workday_guard_launch_agent.sh
+```
+
+移除：
+
+```bash
+cd <repo-root>
+bash scripts/uninstall_arrive_monitor_launch_agent.sh
 ```
 
 ## 判斷原則

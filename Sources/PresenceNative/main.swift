@@ -16,6 +16,18 @@ struct AgentState: Codable {
     var didArrive: Bool
     var didLeave: Bool
     var lastSeenAt: String?
+    var lastArriveAttemptAt: String?
+    var lastLeaveAttemptAt: String?
+}
+
+struct CommandResult {
+    let exitCode: Int32
+    let stdout: String
+    let stderr: String
+
+    var succeeded: Bool {
+        exitCode == 0
+    }
 }
 
 final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
@@ -31,6 +43,10 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     private let absenceSeconds: TimeInterval
     private let checkoutStartMinutes: Int
     private let presentRSSIThreshold: Int
+    private let stopAfterArrive: Bool
+    private let stopAfterLeave: Bool
+    private let monitorTimeoutAt: Date?
+    private let commandRetrySeconds: TimeInterval = 60
     private var lastSeenAt: Date?
     private var state: AgentState
 
@@ -44,7 +60,10 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         leaveCommand: String?,
         absenceMinutes: TimeInterval,
         checkoutStart: String,
-        presentRSSIThreshold: Int
+        presentRSSIThreshold: Int,
+        stopAfterArrive: Bool,
+        stopAfterLeave: Bool,
+        monitorTimeoutMinutes: TimeInterval?
     ) {
         self.endAt = Date().addingTimeInterval(seconds)
         self.targetNameFragments = targetNameFragments.map { $0.lowercased() }
@@ -56,6 +75,13 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         self.absenceSeconds = absenceMinutes * 60
         self.checkoutStartMinutes = Self.parseClockMinutes(checkoutStart) ?? (17 * 60)
         self.presentRSSIThreshold = presentRSSIThreshold
+        self.stopAfterArrive = stopAfterArrive
+        self.stopAfterLeave = stopAfterLeave
+        if let monitorTimeoutMinutes {
+            self.monitorTimeoutAt = Date().addingTimeInterval(monitorTimeoutMinutes * 60)
+        } else {
+            self.monitorTimeoutAt = nil
+        }
         self.state = Self.loadState(path: statePath, today: Self.todayString())
         if let lastSeenAt = state.lastSeenAt {
             self.lastSeenAt = formatter.date(from: lastSeenAt)
@@ -147,13 +173,27 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
 
         let now = Date()
         lastSeenAt = now
-        state.lastSeenAt = formatter.string(from: now)
+        let nowString = formatter.string(from: now)
+        state.lastSeenAt = nowString
 
         if isWorkday(now), !state.didArrive {
-            state.didArrive = true
+            guard shouldAttemptCommand(lastAttemptAt: state.lastArriveAttemptAt, now: now) else {
+                saveState()
+                return
+            }
+            state.lastArriveAttemptAt = nowString
             saveState()
             emitAgentEvent("arrive", detail: "target_seen", rssi: event.rssi)
-            runCommand(arriveCommand, event: "arrive")
+            let result = runCommand(arriveCommand, event: "arrive")
+            if result.succeeded {
+                state.didArrive = true
+                saveState()
+                if stopAfterArrive {
+                    stopMonitor(reason: "arrive_completed")
+                }
+            } else {
+                saveState()
+            }
             return
         }
 
@@ -163,6 +203,9 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     private func scheduleMonitorTick() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
             self.resetStateIfNeeded()
+            if self.shouldStopForMonitorTimeout() {
+                return
+            }
             self.evaluateDeparture()
             self.scheduleMonitorTick()
         }
@@ -185,10 +228,22 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             return
         }
 
-        state.didLeave = true
+        guard shouldAttemptCommand(lastAttemptAt: state.lastLeaveAttemptAt, now: now) else {
+            return
+        }
+        state.lastLeaveAttemptAt = formatter.string(from: now)
         saveState()
         emitAgentEvent("leave_after_absent", detail: "absent_seconds=\(Int(absentFor))", rssi: nil)
-        runCommand(leaveCommand, event: "leave_after_absent")
+        let result = runCommand(leaveCommand, event: "leave_after_absent")
+        if result.succeeded {
+            state.didLeave = true
+            saveState()
+            if stopAfterLeave {
+                stopMonitor(reason: "leave_completed")
+            }
+        } else {
+            saveState()
+        }
     }
 
     private func emitAgentEvent(_ event: String, detail: String, rssi: Int?) {
@@ -206,13 +261,26 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         }
     }
 
-    private func runCommand(_ command: String?, event: String) {
+    private func shouldAttemptCommand(lastAttemptAt: String?, now: Date) -> Bool {
+        guard let lastAttemptAt,
+              let lastAttemptDate = formatter.date(from: lastAttemptAt) else {
+            return true
+        }
+        return now.timeIntervalSince(lastAttemptDate) >= commandRetrySeconds
+    }
+
+    private func runCommand(_ command: String?, event: String) -> CommandResult {
         guard let command, !command.isEmpty else {
-            return
+            emitAgentEvent("command_skipped", detail: "missing_command event=\(event)", rssi: nil)
+            return CommandResult(exitCode: 127, stdout: "", stderr: "missing command")
         }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: command)
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
         var environment = ProcessInfo.processInfo.environment
         environment.merge([
             "TIMECARD_EVENT": event,
@@ -223,18 +291,61 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         do {
             try process.run()
             emitAgentEvent("command_started", detail: command, rssi: nil)
+            process.waitUntilExit()
+            let stdout = Self.readPipe(stdoutPipe)
+            let stderr = Self.readPipe(stderrPipe)
+            let detail = Self.commandDetail(
+                command: command,
+                exitCode: process.terminationStatus,
+                stdout: stdout,
+                stderr: stderr
+            )
+            let agentEvent = process.terminationStatus == 0 ? "command_finished" : "command_failed"
+            emitAgentEvent(agentEvent, detail: detail, rssi: nil)
+            return CommandResult(exitCode: process.terminationStatus, stdout: stdout, stderr: stderr)
         } catch {
             emitAgentEvent("command_failed", detail: "\(command): \(error)", rssi: nil)
+            return CommandResult(exitCode: 126, stdout: "", stderr: "\(error)")
         }
+    }
+
+    private static func readPipe(_ pipe: Pipe) -> String {
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    private static func commandDetail(
+        command: String,
+        exitCode: Int32,
+        stdout: String,
+        stderr: String
+    ) -> String {
+        let trimmedStdout = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedStderr = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stdoutSample = String(trimmedStdout.prefix(500))
+        let stderrSample = String(trimmedStderr.prefix(500))
+        return "command=\(command) exit=\(exitCode) stdout=\(stdoutSample) stderr=\(stderrSample)"
     }
 
     private func scheduleStop() {
         let delay = max(0, endAt.timeIntervalSinceNow)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            self.manager.stopScan()
-            self.writeLine("{\"status\":\"done\",\"message\":\"掃描結束\"}")
-            CFRunLoopStop(CFRunLoopGetMain())
+            self.stopMonitor(reason: "scan_window_done")
         }
+    }
+
+    private func shouldStopForMonitorTimeout() -> Bool {
+        guard let monitorTimeoutAt, Date() >= monitorTimeoutAt else {
+            return false
+        }
+        stopMonitor(reason: "monitor_timeout")
+        return true
+    }
+
+    private func stopMonitor(reason: String) {
+        manager.stopScan()
+        writeLine("{\"status\":\"done\",\"message\":\"掃描結束\",\"reason\":\"\(reason)\"}")
+        CFRunLoopStop(CFRunLoopGetMain())
     }
 
     private func writeLine(_ line: String) {
@@ -262,7 +373,14 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         guard state.date != today else {
             return
         }
-        state = AgentState(date: today, didArrive: false, didLeave: false, lastSeenAt: nil)
+        state = AgentState(
+            date: today,
+            didArrive: false,
+            didLeave: false,
+            lastSeenAt: nil,
+            lastArriveAttemptAt: nil,
+            lastLeaveAttemptAt: nil
+        )
         saveState()
         emitAgentEvent("new_day", detail: today, rssi: nil)
     }
@@ -301,12 +419,26 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         guard let path,
               let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let state = try? JSONDecoder().decode(AgentState.self, from: data) else {
-            return AgentState(date: today, didArrive: false, didLeave: false, lastSeenAt: nil)
+            return AgentState(
+                date: today,
+                didArrive: false,
+                didLeave: false,
+                lastSeenAt: nil,
+                lastArriveAttemptAt: nil,
+                lastLeaveAttemptAt: nil
+            )
         }
         if state.date == today {
             return state
         }
-        return AgentState(date: today, didArrive: false, didLeave: false, lastSeenAt: nil)
+        return AgentState(
+            date: today,
+            didArrive: false,
+            didLeave: false,
+            lastSeenAt: nil,
+            lastArriveAttemptAt: nil,
+            lastLeaveAttemptAt: nil
+        )
     }
 
     private static func parseClockMinutes(_ value: String) -> Int? {
@@ -333,6 +465,9 @@ struct Arguments {
     var absenceMinutes: TimeInterval = 20
     var checkoutStart = "17:00"
     var presentRSSIThreshold = -60
+    var stopAfterArrive = false
+    var stopAfterLeave = false
+    var monitorTimeoutMinutes: TimeInterval?
 }
 
 func parseArguments() -> Arguments {
@@ -381,6 +516,14 @@ func parseArguments() -> Arguments {
             if let value = iterator.next(), let threshold = Int(value) {
                 result.presentRSSIThreshold = threshold
             }
+        case "--stop-after-arrive":
+            result.stopAfterArrive = true
+        case "--stop-after-leave":
+            result.stopAfterLeave = true
+        case "--monitor-timeout-minutes":
+            if let value = iterator.next(), let minutes = TimeInterval(value) {
+                result.monitorTimeoutMinutes = minutes
+            }
         default:
             continue
         }
@@ -400,7 +543,10 @@ let scanner = BluetoothScanner(
     leaveCommand: arguments.leaveCommand,
     absenceMinutes: arguments.absenceMinutes,
     checkoutStart: arguments.checkoutStart,
-    presentRSSIThreshold: arguments.presentRSSIThreshold
+    presentRSSIThreshold: arguments.presentRSSIThreshold,
+    stopAfterArrive: arguments.stopAfterArrive,
+    stopAfterLeave: arguments.stopAfterLeave,
+    monitorTimeoutMinutes: arguments.monitorTimeoutMinutes
 )
 withExtendedLifetime(scanner) {
     CFRunLoopRun()

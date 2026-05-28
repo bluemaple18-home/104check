@@ -22,7 +22,7 @@ if [[ ! -x "$NATIVE_BIN" ]]; then
   exit 1
 fi
 
-if /usr/bin/pgrep -fal "$NATIVE_BIN --monitor" >/dev/null 2>&1; then
+if /usr/bin/pgrep -x presence-native >/dev/null 2>&1; then
   log_line "skip already_running"
   exit 0
 fi
