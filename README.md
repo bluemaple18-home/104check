@@ -11,28 +11,28 @@
 ## 執行
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 python3 scripts/probe_presence.py
 ```
 
 連續觀察：
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 python3 scripts/probe_presence.py --watch 30
 ```
 
 ## 原生 BLE 掃描
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 swift run presence-native --seconds 30 --all
 ```
 
 只看可能包含目標名稱的廣播：
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 swift run presence-native --seconds 30 --target ExampleBeacon
 ```
 
@@ -41,7 +41,7 @@ swift run presence-native --seconds 30 --target ExampleBeacon
 如果從 Codex/終端機啟動被 macOS TCC 擋下，改用 app bundle：
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 bash scripts/build_presence_app.sh
 open PresenceNative.app --args --seconds 60 --all --log logs/native_ble.jsonl
 ```
@@ -57,17 +57,17 @@ open PresenceNative.app --args --seconds 60 --all --log logs/native_ble.jsonl
 先用 mock 打卡腳本驗證事件：
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 bash scripts/build_presence_app.sh
 chmod +x scripts/mock_timecard.sh
 open PresenceNative.app --args \
   --monitor \
   --target ExampleBeacon \
-  --log <repo-root>/timecard-agent/logs/native_ble.jsonl \
-  --state <repo-root>/timecard-agent/logs/presence_state.json \
-  --arrive-command <repo-root>/timecard-agent/scripts/mock_timecard.sh \
-  --leave-command <repo-root>/timecard-agent/scripts/mock_timecard.sh \
-  --absence-minutes 10 \
+  --log <repo-root>/logs/native_ble.jsonl \
+  --state <repo-root>/logs/presence_state.json \
+  --arrive-command <repo-root>/scripts/mock_timecard.sh \
+  --leave-command <repo-root>/scripts/mock_timecard.sh \
+  --absence-minutes 5 \
   --checkout-start 18:00 \
   --present-rssi-threshold -60
 ```
@@ -81,7 +81,7 @@ open PresenceNative.app --args \
 手動測試：
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 TIMECARD_EVENT=manual bash scripts/punch_104_chrome.sh
 ```
 
@@ -141,7 +141,7 @@ bash scripts/install_session_check_launch_agent.sh
 bash scripts/start_arrive_monitor.sh
 ```
 
-目前 `start_arrive_monitor.sh` 會啟動整個工作日監測：先等到場後打上班卡，之後持續監控到下班條件成立再打下班卡，完成後自動停止。
+`start_arrive_monitor.sh` 只啟動上班偵測：偵測到到場並完成上班打卡後會停止，不會一路監控到下班。
 
 下班：
 
@@ -153,14 +153,12 @@ bash scripts/start_leave_monitor.sh
 
 - 標記今天已完成上班，避免重複觸發 arrive。
 - 從 `18:00` 起監控 `ExampleBeacon`。
-- 若連續 `10` 分鐘沒有強訊號，觸發 `leave` 打卡。
+- 若連續 `5` 分鐘沒有強訊號，觸發 `leave` 打卡。
 - 打卡結果仍交給 new clawd 回報。
 
 下班也使用同一套完成判定：打卡腳本成功結束後，才會標記 `didLeave=true` 並停止監測。
 
-目前 18:00 下班偵測由 Codex app automation 啟動，任務名稱：`104check 18:00 下班偵測`。
-
-若要改成不依賴 Codex、由 macOS 自己在平日 18:00 啟動：
+18:00 下班偵測由 macOS LaunchAgent 在平日自動啟動：
 
 ```bash
 cd <repo-root>
@@ -197,7 +195,7 @@ cd <repo-root>
 CHECKIN_HOUR=8 CHECKIN_MINUTE=45 bash scripts/install_arrive_monitor_launch_agent.sh
 ```
 
-上班偵測會在偵測到到場後自動停止；若當天一直沒到場，預設最多掃描 `240` 分鐘後停止。可用 `CHECKIN_TIMEOUT_MINUTES` 調整 [start_arrive_monitor.sh](/Users/example/104check/scripts/start_arrive_monitor.sh) 的監測上限。
+上班偵測會在偵測到到場後自動停止；若當天一直沒到場，預設最多掃描 `240` 分鐘後停止。可用 `CHECKIN_TIMEOUT_MINUTES` 調整 `scripts/start_arrive_monitor.sh` 的監測上限。
 
 如果你要防呆，不想只靠 `09:15` 與 `18:00` 那兩個單點觸發，請再安裝工作日守門員：
 
@@ -206,7 +204,15 @@ cd <repo-root>
 bash scripts/install_workday_guard_launch_agent.sh
 ```
 
-這個 guard 會在已登入的 macOS session 中每 5 分鐘巡檢一次。只要今天還沒完成下班、而監測程序又不在，它就會自動重新拉起整天監測。也就是說，不會因為早上那次剛好錯過，就整天都不再補跑。
+這個 guard 會在已登入的 macOS session 中每 5 分鐘巡檢一次。18:00 前若尚未完成上班，會補拉上班偵測；若已完成上班則跳過。18:00 後若尚未完成下班，會補拉下班偵測。
+
+單日請假 / 停打：
+
+```bash
+config/skip_dates.txt
+```
+
+此檔每行一個 `YYYY-MM-DD reason`。列在裡面的日期，session check、上班偵測、下班偵測與工作日 guard 都會跳過，不會啟動 PresenceNative，也不會打 104。
 
 移除：
 
@@ -233,20 +239,31 @@ bash scripts/uninstall_arrive_monitor_launch_agent.sh
 raw RSSI / 測試 log 只用於短期驗證，不作長期保存。清掃腳本預設只列出會刪除的檔案：
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 bash scripts/cleanup_logs.sh
 ```
 
 確認後再刪除超過 7 天的 log：
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 bash scripts/cleanup_logs.sh --delete
 ```
 
 調整保留天數：
 
 ```bash
-cd <repo-root>/timecard-agent
+cd <repo-root>
 RETENTION_DAYS=3 bash scripts/cleanup_logs.sh --delete
 ```
+
+## Log Freshness 匯出
+
+ai-core / Office Hub 接 104check 狀態時，只讀既有 log freshness，不觸發打卡、通知或 launchd 變更：
+
+```bash
+cd <repo-root>
+scripts/export_log_freshness.py
+```
+
+輸出會寫到 `.work/log-freshness-exporter/summary.json`。若任何必要 log 缺失或過期，summary 會列出 `blockers` 並回傳非 0。
