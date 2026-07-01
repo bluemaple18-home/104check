@@ -16,7 +16,6 @@ START_INTERVAL_SECONDS="${START_INTERVAL_SECONDS:-300}"
 mkdir -p "$LAUNCH_AGENTS_DIR" "$LOG_DIR"
 chmod +x \
   "$WRAPPER" \
-  "$PROJECT_DIR/scripts/start_workday_monitor.sh" \
   "$PROJECT_DIR/scripts/start_arrive_monitor.sh" \
   "$PROJECT_DIR/scripts/start_leave_monitor.sh"
 

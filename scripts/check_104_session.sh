@@ -8,6 +8,7 @@ SESSION_LOG="$LOG_DIR/104_session_check.jsonl"
 NOTIFY_SCRIPT="$SCRIPT_DIR/report_timecard_status.sh"
 URL="https://pro.104.com.tw/psc2"
 TS="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+TODAY="${TODAY:-$(date +"%Y-%m-%d")}"
 STATUS="failure"
 REASON="script_error"
 DETAIL=""
@@ -41,6 +42,18 @@ with open(path, "a", encoding="utf-8") as file:
 PY
   RESULT_WRITTEN=true
 }
+
+if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
+  STATUS="skipped"
+  REASON="skip_date"
+  DETAIL="$skip_result"
+  RESULT='{"skipped":true}'
+  write_result
+  printf 'session_check_skipped %s\n' "$skip_result"
+  exit 0
+fi
+
+bash "$PROJECT_DIR/scripts/prepare_chrome_for_timecard.sh" >/dev/null 2>&1 || true
 
 notify_result() {
   TIMECARD_EVENT="session_check" \
@@ -101,37 +114,6 @@ js_payload='
 })()
 '
 
-osascript \
-  -e 'tell application "Google Chrome"' \
-  -e 'activate' \
-  -e 'if (count of windows) is 0 then make new window' \
-  -e 'set targetWindow to missing value' \
-  -e 'repeat with windowIndex from 1 to count of windows' \
-  -e 'set w to window windowIndex' \
-  -e 'repeat with tabIndex from 1 to count of tabs of w' \
-  -e 'set t to tab tabIndex of w' \
-  -e 'set tabUrl to URL of t' \
-  -e 'if tabUrl starts with "https://pro.104.com.tw/" or tabUrl starts with "https://bsignin.104.com.tw/" then' \
-  -e 'set targetWindow to w' \
-  -e 'set active tab index of w to tabIndex' \
-  -e 'set index of w to 1' \
-  -e 'exit repeat' \
-  -e 'end if' \
-  -e 'end repeat' \
-  -e 'if targetWindow is not missing value then exit repeat' \
-  -e 'end repeat' \
-  -e 'if targetWindow is missing value then' \
-  -e 'set targetWindow to front window' \
-  -e 'make new tab at end of tabs of targetWindow with properties {URL:"'"$URL"'"}' \
-  -e 'set active tab index of targetWindow to (count of tabs of targetWindow)' \
-  -e 'set index of targetWindow to 1' \
-  -e 'else' \
-  -e 'set URL of active tab of targetWindow to "'"$URL"'"' \
-  -e 'end if' \
-  -e 'end tell'
-
-sleep 5
-
 JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_session.XXXXXX.js")"
 printf '%s' "$js_payload" > "$JS_FILE"
 
@@ -144,14 +126,14 @@ RESULT="$(
     -e 'repeat with tabIndex from 1 to count of tabs of w' \
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
-    -e 'if tabUrl starts with "https://pro.104.com.tw/" or tabUrl starts with "https://bsignin.104.com.tw/" then' \
+    -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
     -e 'set active tab index of w to tabIndex' \
     -e 'set index of w to 1' \
     -e 'return execute t javascript jsSource' \
     -e 'end if' \
     -e 'end repeat' \
     -e 'end repeat' \
-    -e 'error "104 tab not found"' \
+    -e 'return "{\"url\":null,\"title\":null,\"loginRequired\":false,\"hasPunchButton\":false,\"reason\":\"no_existing_pro_104_tab\"}"' \
     -e 'end tell'
 )"
 

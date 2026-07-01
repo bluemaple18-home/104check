@@ -6,12 +6,56 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG_DIR="$PROJECT_DIR/logs"
 NOTIFY_LOG="$LOG_DIR/timecard_notify.jsonl"
 
+TOOLCHAIN_PATHS="$HOME/ai-core/config/toolchain_paths.sh"
+if [[ -r "$TOOLCHAIN_PATHS" ]]; then
+  # launchd jobs run with a minimal PATH; keep the shared toolchain visible.
+  # shellcheck source=/dev/null
+  source "$TOOLCHAIN_PATHS"
+fi
+
+if [[ -z "${NODE_BIN:-}" || ! -x "${NODE_BIN:-}" ]]; then
+  for candidate in "$HOME"/.nvm/versions/node/*/bin/node /opt/homebrew/bin/node /usr/local/bin/node; do
+    if [[ -x "$candidate" ]]; then
+      NODE_BIN="$candidate"
+      export NODE_BIN
+      break
+    fi
+  done
+fi
+
+if [[ -n "${NODE_BIN:-}" ]]; then
+  PATH="$(dirname "$NODE_BIN"):$PATH"
+  export PATH
+fi
+
 SOURCE="${TIMECARD_SOURCE:-104check}"
 EVENT="${TIMECARD_EVENT:-manual}"
 STATUS="${TIMECARD_STATUS:-failure}"
 ISO_TIME="${TIMECARD_TIMESTAMP:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
+DISPLAY_TIME="${TIMECARD_DISPLAY_TIME:-}"
 REASON="${TIMECARD_REASON:-}"
 DETAIL="${TIMECARD_DETAIL:-}"
+
+if [[ -z "$DISPLAY_TIME" ]]; then
+  DISPLAY_TIME="$(
+    python3 - "$ISO_TIME" <<'PY'
+import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+raw = sys.argv[1]
+try:
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    parsed = datetime.fromisoformat(normalized)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo("Asia/Taipei"))
+    local = parsed.astimezone(ZoneInfo("Asia/Taipei"))
+    print(local.strftime("%Y-%m-%d %H:%M:%S Asia/Taipei"))
+except Exception:
+    print(raw)
+PY
+  )"
+fi
 
 DEFAULT_NEWCLAWD_DIR=""
 if [[ -n "${HOME:-}" ]]; then
@@ -81,7 +125,7 @@ if ! output="$(
     --source "$SOURCE" \
     --event "$EVENT" \
     --status "$STATUS" \
-    --time "$ISO_TIME" \
+    --time "$DISPLAY_TIME" \
     --reason "$REASON" \
     --detail "$DETAIL" \
     2>&1
