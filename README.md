@@ -124,7 +124,8 @@ TIMECARD_REPORT_BIN="${TIMECARD_REPORT_BIN:-$NEWCLAWD_DIR/scripts/send_timecard_
 - 只看到 `command_started` 不算完成。
 - `PresenceNative` 會等待打卡腳本結束；腳本 exit code 為 `0` 才會把當天狀態標記為完成。
 - `scripts/punch_104_chrome.sh` 無論成功或失敗都必須寫入 `logs/104_punch.jsonl`，並呼叫通知腳本。
-- 成功需要同時滿足 `clicked=true` 與 `confirm.closed=true`。
+- 成功需要同時滿足 `clicked=true` 與 `confirm.closed=true`。若 DOM 合成點擊後 3 秒仍完全沒有確認框，會用同一座標補一次 macOS 實體滑鼠點擊；仍沒有確認框才視為不明並停止自動重試。
+- `logs/104_punch.jsonl` 的 `verification=ui_confirmation_only` 只代表 UI 層確認；在 authoritative verification 卡完成前，不宣稱已由伺服器端重查。
 
 104 登入狀態預檢：
 
@@ -142,6 +143,18 @@ bash scripts/start_arrive_monitor.sh
 ```
 
 `start_arrive_monitor.sh` 只啟動上班偵測：偵測到到場並完成上班打卡後會停止，不會一路監控到下班。
+
+上班偵測預設只在 `09:00` 到 `10:00` 之間有效。`09:00` 後只要看到 `ExampleBeacon` 就會嘗試上班打卡，不再要求 RSSI 強於門檻；若到 `10:00` 仍未偵測到，當天上班偵測會停止，直到下班時段才再由 guard 補開下班偵測。
+
+若 Chrome 關閉「允許 Apple 事件的 JavaScript」，通知會直接顯示「Chrome 壞掉」；若 104 session 失效，通知會顯示「104 登入失效」。這兩種錯誤都會立即停止 monitor 並寫入當日 blocked state，guard 不會重複拉起或洗通知。人工修復後執行：
+
+若確認框已出現、但找不到可用的確認動作，流程會回報「104 打卡結果不明」並停止，不會再點打卡；只有完全沒有確認框時才允許一次實體滑鼠 fallback。若頁面已登入但找不到打卡控制項，會回報「104 頁面異常」並停止。
+
+```bash
+bash scripts/clear_timecard_block.sh
+```
+
+guard 會在下一次巡檢恢復符合時段的 monitor。
 
 下班：
 
@@ -170,7 +183,7 @@ bash scripts/install_leave_monitor_launch_agent.sh
 注意限制：
 
 - 這不是 system daemon；如果電腦重開後你還沒登入桌面，agent 不會先跑。
-- `punch_104_chrome.sh` 依賴 Chrome、Apple Events 與使用者 session，所以「未登入桌面就自動打卡」不適合用目前這條路。
+- `punch_104_chrome.sh` 依賴 Chrome、Apple Events 與使用者 session；若 Chrome 沒有 104 分頁，會自動開 `https://pro.104.com.tw/psc2` 再嘗試打卡，但若被導到登入頁，只會回報需要登入。
 - 若你需要「重開機後完全不用開 Codex，但登入後自動接手」，這套方式可以。
 - 如果 Discord/new clawd 通知失敗，104check 會寫本地 `logs/timecard_notify.jsonl`，並嘗試顯示 macOS 本機通知；不會因通知失敗重打 104，避免重複點卡。
 
@@ -195,7 +208,7 @@ cd <repo-root>
 CHECKIN_HOUR=8 CHECKIN_MINUTE=45 bash scripts/install_arrive_monitor_launch_agent.sh
 ```
 
-上班偵測會在偵測到到場後自動停止；若當天一直沒到場，預設最多掃描 `240` 分鐘後停止。可用 `CHECKIN_TIMEOUT_MINUTES` 調整 `scripts/start_arrive_monitor.sh` 的監測上限。
+上班偵測會在偵測到到場後自動停止；若當天一直沒到場，會在 `10:00` 停止。可用 `ARRIVE_START` / `ARRIVE_CUTOFF` 調整有效窗口；可用 `RSSI_THRESHOLD` 覆蓋「只要看得到就算」的預設門檻。
 
 如果你要防呆，不想只靠 `09:15` 與 `18:00` 那兩個單點觸發，請再安裝工作日守門員：
 
@@ -204,7 +217,7 @@ cd <repo-root>
 bash scripts/install_workday_guard_launch_agent.sh
 ```
 
-這個 guard 會在已登入的 macOS session 中每 5 分鐘巡檢一次。18:00 前若尚未完成上班，會補拉上班偵測；若已完成上班則跳過。18:00 後若尚未完成下班，會補拉下班偵測。
+這個 guard 會在已登入的 macOS session 中每 5 分鐘巡檢一次。`09:00` 到 `10:00` 之間若尚未完成上班，會補拉上班偵測；`10:00` 後到下班前不再補打上班。18:00 後若尚未完成下班，會補拉下班偵測。每次巡檢也會執行 log 容量閘門；超過門檻時不啟動 monitor，若 monitor 已執行則立即停止並把原因寫入 `logs/workday_guard.log`。
 
 單日請假 / 停打：
 
@@ -256,6 +269,14 @@ bash scripts/cleanup_logs.sh --delete
 cd <repo-root>
 RETENTION_DAYS=3 bash scripts/cleanup_logs.sh --delete
 ```
+
+active log 預設超過 20 MiB 時會先列為 rotation candidate；`--delete` 模式會先移到 `logs/archive/`，再依 retention 清除舊 archive。可調整大小門檻：
+
+```bash
+MAX_LOG_BYTES=10485760 bash scripts/cleanup_logs.sh --delete
+```
+
+容量閘門預設同時限制 `logs/` 總量 100 MiB、檔案數 100，並要求工作磁碟至少保留 10% 可用空間。dry-run 偵測到任一超限時會回傳 exit 2；工作日 guard 會在每次 5 分鐘巡檢套用同一組限制，monitor 執行中超限會立即停止。可用 `MAX_TOTAL_BYTES`、`MAX_LOG_FILE_COUNT` 與 `MIN_FREE_PERCENT` 調整。
 
 ## Log Freshness 匯出
 

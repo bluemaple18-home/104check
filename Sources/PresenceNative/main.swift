@@ -1,5 +1,60 @@
 import CoreBluetooth
+import CoreGraphics
+import Darwin
 import Foundation
+
+func runNativeClickIfRequested(arguments: [String]) -> Never? {
+    if arguments.count == 2, arguments[1] == "--check-click-access" {
+        if CGPreflightPostEventAccess() {
+            print("native_click_access=granted")
+            exit(0)
+        }
+        fputs("native_click_access=denied\n", stderr)
+        exit(4)
+    }
+
+    guard arguments.count == 4, arguments[1] == "--click-screen-point" else {
+        return nil
+    }
+
+    guard let x = Double(arguments[2]), let y = Double(arguments[3]), x >= 0, y >= 0 else {
+        fputs("invalid_screen_point\n", stderr)
+        exit(2)
+    }
+
+    guard CGPreflightPostEventAccess() else {
+        fputs("native_click_access=denied\n", stderr)
+        exit(4)
+    }
+
+    let point = CGPoint(x: x, y: y)
+    guard
+        let source = CGEventSource(stateID: .hidSystemState),
+        let mouseDown = CGEvent(
+            mouseEventSource: source,
+            mouseType: .leftMouseDown,
+            mouseCursorPosition: point,
+            mouseButton: .left
+        ),
+        let mouseUp = CGEvent(
+            mouseEventSource: source,
+            mouseType: .leftMouseUp,
+            mouseCursorPosition: point,
+            mouseButton: .left
+        )
+    else {
+        fputs("native_click_event_creation_failed\n", stderr)
+        exit(3)
+    }
+
+    mouseDown.post(tap: .cghidEventTap)
+    usleep(80_000)
+    mouseUp.post(tap: .cghidEventTap)
+    print("native_click_posted x=\(Int(x)) y=\(Int(y))")
+    exit(0)
+}
+
+_ = runNativeClickIfRequested(arguments: CommandLine.arguments)
 
 struct ScanEvent: Codable {
     let timestamp: String
@@ -18,6 +73,8 @@ struct AgentState: Codable {
     var lastSeenAt: String?
     var lastArriveAttemptAt: String?
     var lastLeaveAttemptAt: String?
+    var automationBlockedReason: String?
+    var automationBlockedAt: String?
 }
 
 struct CommandResult {
@@ -28,11 +85,38 @@ struct CommandResult {
     var succeeded: Bool {
         exitCode == 0
     }
+
+    var terminalBlockReason: String? {
+        switch exitCode {
+        case 20:
+            return "chrome_javascript_disabled"
+        case 21:
+            return "login_required"
+        case 24:
+            return "punch_outcome_unknown"
+        case 25:
+            return "page_contract_broken"
+        default:
+            return nil
+        }
+    }
+
+    var terminalStopReason: String? {
+        switch exitCode {
+        case 22:
+            return "paused"
+        case 26:
+            return "automation_blocked"
+        default:
+            return nil
+        }
+    }
 }
 
 final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     private var manager: CBCentralManager!
     private let formatter = ISO8601DateFormatter()
+    private let runId = UUID().uuidString
     private let endAt: Date
     private let targetNameFragments: [String]
     private let logPath: String?
@@ -47,6 +131,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     private let stopAfterLeave: Bool
     private let monitorTimeoutAt: Date?
     private let commandRetrySeconds: TimeInterval = 60
+    private var commandAttemptSequence = 0
     private var lastSeenAt: Date?
     private var state: AgentState
 
@@ -87,14 +172,18 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             self.lastSeenAt = formatter.date(from: lastSeenAt)
         }
         super.init()
-        writeLine("{\"status\":\"startup\",\"message\":\"PresenceNative 初始化\",\"monitorMode\":\(monitorMode)}")
+        emitLifecycleEvent(
+            status: "startup",
+            message: "PresenceNative 初始化",
+            extra: ["monitorMode": monitorMode]
+        )
         self.manager = CBCentralManager(delegate: self, queue: .main)
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
-            writeLine("{\"status\":\"bluetooth_powered_on\",\"message\":\"開始掃描 BLE advertisement\"}")
+            emitLifecycleEvent(status: "bluetooth_powered_on", message: "開始掃描 BLE advertisement")
             resetStateIfNeeded()
             central.scanForPeripherals(
                 withServices: nil,
@@ -106,13 +195,17 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
                 scheduleStop()
             }
         case .unauthorized:
-            writeLine("{\"status\":\"unauthorized\",\"message\":\"macOS 尚未允許此程式使用 Bluetooth\"}")
+            emitLifecycleEvent(status: "unauthorized", message: "macOS 尚未允許此程式使用 Bluetooth")
             CFRunLoopStop(CFRunLoopGetMain())
         case .poweredOff:
-            writeLine("{\"status\":\"powered_off\",\"message\":\"Bluetooth 已關閉\"}")
+            emitLifecycleEvent(status: "powered_off", message: "Bluetooth 已關閉")
             CFRunLoopStop(CFRunLoopGetMain())
         default:
-            writeLine("{\"status\":\"waiting\",\"state\":\"\(central.state.rawValue)\"}")
+            emitLifecycleEvent(
+                status: "waiting",
+                message: "等待 Bluetooth 狀態",
+                extra: ["state": central.state.rawValue]
+            )
         }
     }
 
@@ -191,6 +284,14 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
                 if stopAfterArrive {
                     stopMonitor(reason: "arrive_completed")
                 }
+            } else if let reason = result.terminalBlockReason {
+                state.automationBlockedReason = reason
+                state.automationBlockedAt = formatter.string(from: now)
+                saveState()
+                stopMonitor(reason: "arrive_blocked_\(reason)")
+            } else if let reason = result.terminalStopReason {
+                saveState()
+                stopMonitor(reason: "arrive_\(reason)")
             } else {
                 saveState()
             }
@@ -241,19 +342,36 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             if stopAfterLeave {
                 stopMonitor(reason: "leave_completed")
             }
+        } else if let reason = result.terminalBlockReason {
+            state.automationBlockedReason = reason
+            state.automationBlockedAt = formatter.string(from: now)
+            saveState()
+            stopMonitor(reason: "leave_blocked_\(reason)")
+        } else if let reason = result.terminalStopReason {
+            saveState()
+            stopMonitor(reason: "leave_\(reason)")
         } else {
             saveState()
         }
     }
 
-    private func emitAgentEvent(_ event: String, detail: String, rssi: Int?) {
+    private func emitAgentEvent(
+        _ event: String,
+        detail: String,
+        rssi: Int?,
+        attemptId: String? = nil
+    ) {
         var payload: [String: Any] = [
             "timestamp": formatter.string(from: Date()),
+            "runId": runId,
             "agentEvent": event,
             "detail": detail
         ]
         if let rssi {
             payload["rssi"] = rssi
+        }
+        if let attemptId {
+            payload["attemptId"] = attemptId
         }
         if let data = try? JSONSerialization.data(withJSONObject: payload),
            let line = String(data: data, encoding: .utf8) {
@@ -270,8 +388,15 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     }
 
     private func runCommand(_ command: String?, event: String) -> CommandResult {
+        commandAttemptSequence += 1
+        let attemptId = "\(runId):\(commandAttemptSequence)"
         guard let command, !command.isEmpty else {
-            emitAgentEvent("command_skipped", detail: "missing_command event=\(event)", rssi: nil)
+            emitAgentEvent(
+                "command_skipped",
+                detail: "missing_command event=\(event)",
+                rssi: nil,
+                attemptId: attemptId
+            )
             return CommandResult(exitCode: 127, stdout: "", stderr: "missing command")
         }
 
@@ -286,11 +411,14 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             "TIMECARD_EVENT": event,
             "TIMECARD_TIMESTAMP": formatter.string(from: Date())
         ]) { _, new in new }
+        if let statePath {
+            environment["TIMECARD_STATE_PATH"] = statePath
+        }
         process.environment = environment
 
         do {
             try process.run()
-            emitAgentEvent("command_started", detail: command, rssi: nil)
+            emitAgentEvent("command_started", detail: command, rssi: nil, attemptId: attemptId)
             process.waitUntilExit()
             let stdout = Self.readPipe(stdoutPipe)
             let stderr = Self.readPipe(stderrPipe)
@@ -301,10 +429,15 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
                 stderr: stderr
             )
             let agentEvent = process.terminationStatus == 0 ? "command_finished" : "command_failed"
-            emitAgentEvent(agentEvent, detail: detail, rssi: nil)
+            emitAgentEvent(agentEvent, detail: detail, rssi: nil, attemptId: attemptId)
             return CommandResult(exitCode: process.terminationStatus, stdout: stdout, stderr: stderr)
         } catch {
-            emitAgentEvent("command_failed", detail: "\(command): \(error)", rssi: nil)
+            emitAgentEvent(
+                "command_failed",
+                detail: "\(command): \(error)",
+                rssi: nil,
+                attemptId: attemptId
+            )
             return CommandResult(exitCode: 126, stdout: "", stderr: "\(error)")
         }
     }
@@ -344,8 +477,30 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
 
     private func stopMonitor(reason: String) {
         manager.stopScan()
-        writeLine("{\"status\":\"done\",\"message\":\"掃描結束\",\"reason\":\"\(reason)\"}")
+        emitLifecycleEvent(
+            status: "done",
+            message: "掃描結束",
+            extra: ["reason": reason]
+        )
         CFRunLoopStop(CFRunLoopGetMain())
+    }
+
+    private func emitLifecycleEvent(
+        status: String,
+        message: String,
+        extra: [String: Any] = [:]
+    ) {
+        var payload: [String: Any] = [
+            "timestamp": formatter.string(from: Date()),
+            "runId": runId,
+            "status": status,
+            "message": message
+        ]
+        extra.forEach { payload[$0.key] = $0.value }
+        if let data = try? JSONSerialization.data(withJSONObject: payload),
+           let line = String(data: data, encoding: .utf8) {
+            writeLine(line)
+        }
     }
 
     private func writeLine(_ line: String) {
@@ -379,7 +534,9 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             didLeave: false,
             lastSeenAt: nil,
             lastArriveAttemptAt: nil,
-            lastLeaveAttemptAt: nil
+            lastLeaveAttemptAt: nil,
+            automationBlockedReason: nil,
+            automationBlockedAt: nil
         )
         saveState()
         emitAgentEvent("new_day", detail: today, rssi: nil)
@@ -425,7 +582,9 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
                 didLeave: false,
                 lastSeenAt: nil,
                 lastArriveAttemptAt: nil,
-                lastLeaveAttemptAt: nil
+                lastLeaveAttemptAt: nil,
+                automationBlockedReason: nil,
+                automationBlockedAt: nil
             )
         }
         if state.date == today {
@@ -437,7 +596,9 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             didLeave: false,
             lastSeenAt: nil,
             lastArriveAttemptAt: nil,
-            lastLeaveAttemptAt: nil
+            lastLeaveAttemptAt: nil,
+            automationBlockedReason: nil,
+            automationBlockedAt: nil
         )
     }
 

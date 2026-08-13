@@ -6,6 +6,10 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG_DIR="$PROJECT_DIR/logs"
 SESSION_LOG="$LOG_DIR/104_session_check.jsonl"
 NOTIFY_SCRIPT="$SCRIPT_DIR/report_timecard_status.sh"
+STATE_PATH="${TIMECARD_STATE_PATH:-$LOG_DIR/presence_state.json}"
+LOCK_DIR="${TIMECARD_LOCK_DIR:-$LOG_DIR/.punch_104.lock}"
+PRESENCE_PGREP_BIN="${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}"
+PRESENCE_PKILL_BIN="${PRESENCE_PKILL_BIN:-/usr/bin/pkill}"
 URL="https://pro.104.com.tw/psc2"
 TS="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 TODAY="${TODAY:-$(date +"%Y-%m-%d")}"
@@ -14,7 +18,13 @@ REASON="script_error"
 DETAIL=""
 RESULT="{}"
 JS_FILE=""
+OSASCRIPT_ERROR_FILE=""
 RESULT_WRITTEN=false
+NOTIFY_ENABLED=true
+LOCK_HELD=false
+
+CHROME_DISABLED_EXIT=20
+LOGIN_REQUIRED_EXIT=21
 
 mkdir -p "$LOG_DIR"
 
@@ -53,7 +63,33 @@ if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   exit 0
 fi
 
-bash "$PROJECT_DIR/scripts/prepare_chrome_for_timecard.sh" >/dev/null 2>&1 || true
+blocked_reason="$(
+  if [[ -f "$STATE_PATH" ]]; then
+    python3 - "$STATE_PATH" "$TODAY" <<'PY'
+import json
+import sys
+
+path, today = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+except Exception:
+    raise SystemExit
+
+if state.get("date") == today:
+    print(str(state.get("automationBlockedReason") or ""))
+PY
+  fi
+)"
+if [[ -n "$blocked_reason" ]]; then
+  STATUS="skipped"
+  REASON="automation_blocked"
+  DETAIL="reason=$blocked_reason"
+  RESULT='{"skipped":true}'
+  write_result
+  printf 'session_check_skipped automation_blocked reason=%s\n' "$blocked_reason"
+  exit 0
+fi
 
 notify_result() {
   TIMECARD_EVENT="session_check" \
@@ -64,8 +100,77 @@ notify_result() {
     bash "$NOTIFY_SCRIPT" >/dev/null 2>&1 || true
 }
 
+release_automation_lock() {
+  if [[ "$LOCK_HELD" == "true" ]]; then
+    rm -f "$LOCK_DIR/pid"
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+    LOCK_HELD=false
+  fi
+}
+
+acquire_automation_lock() {
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    printf '%s\n' "$$" >"$LOCK_DIR/pid"
+    LOCK_HELD=true
+    return 0
+  fi
+
+  if [[ -f "$LOCK_DIR/pid" ]]; then
+    lock_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [[ "$lock_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$lock_pid" 2>/dev/null; then
+      rm -f "$LOCK_DIR/pid"
+      rmdir "$LOCK_DIR" 2>/dev/null || true
+      if mkdir "$LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" >"$LOCK_DIR/pid"
+        LOCK_HELD=true
+        return 0
+      fi
+    fi
+  fi
+
+  return 1
+}
+
+persist_automation_block() {
+  local reason="$1"
+
+  python3 - "$STATE_PATH" "$TODAY" "$reason" "$TS" <<'PY'
+import json
+import os
+import sys
+
+path, today, reason, blocked_at = sys.argv[1:]
+state = {}
+try:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+except Exception:
+    pass
+
+if state.get("date") != today:
+    state = {"date": today, "didArrive": False, "didLeave": False}
+state["automationBlockedReason"] = reason
+state["automationBlockedAt"] = blocked_at
+
+os.makedirs(os.path.dirname(path), exist_ok=True)
+temporary = f"{path}.tmp"
+with open(temporary, "w", encoding="utf-8") as handle:
+    json.dump(state, handle, ensure_ascii=False)
+    handle.write("\n")
+os.replace(temporary, path)
+PY
+}
+
+stop_active_monitor() {
+  if "$PRESENCE_PGREP_BIN" -x presence-native >/dev/null 2>&1; then
+    "$PRESENCE_PKILL_BIN" -x presence-native || true
+  fi
+}
+
 cleanup_files() {
   [[ -n "$JS_FILE" ]] && rm -f "$JS_FILE"
+  [[ -n "$OSASCRIPT_ERROR_FILE" ]] && rm -f "$OSASCRIPT_ERROR_FILE"
+  release_automation_lock
 }
 
 on_exit() {
@@ -74,7 +179,7 @@ on_exit() {
   if [[ "$RESULT_WRITTEN" != "true" ]]; then
     write_result
   fi
-  if [[ "$STATUS" != "success" ]]; then
+  if [[ "$STATUS" != "success" && "$NOTIFY_ENABLED" == "true" ]]; then
     notify_result
   fi
   cleanup_files
@@ -82,6 +187,19 @@ on_exit() {
 }
 
 trap on_exit EXIT
+
+if ! acquire_automation_lock; then
+  STATUS="skipped"
+  REASON="automation_busy"
+  DETAIL="另一個 Chrome 自動化程序仍在執行"
+  RESULT='{"skipped":true}'
+  NOTIFY_ENABLED=false
+  write_result
+  printf '%s\n' 'session_check_skipped automation_busy'
+  exit 0
+fi
+
+bash "$PROJECT_DIR/scripts/prepare_chrome_for_timecard.sh" >/dev/null 2>&1 || true
 
 js_payload='
 (() => {
@@ -100,7 +218,11 @@ js_payload='
   };
 
   const bodyText = document.body ? document.body.innerText : "";
-  if (location.hostname.includes("bsignin.104.com.tw") || bodyText.includes("登入")) {
+  if (
+    location.hostname.includes("bsignin.104.com.tw") ||
+    location.pathname.includes("/signin") ||
+    bodyText.includes("登入")
+  ) {
     result.loginRequired = true;
     result.reason = "login_required";
     return JSON.stringify(result);
@@ -115,8 +237,10 @@ js_payload='
 '
 
 JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_session.XXXXXX.js")"
+OSASCRIPT_ERROR_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_session.XXXXXX.log")"
 printf '%s' "$js_payload" > "$JS_FILE"
 
+set +e
 RESULT="$(
   osascript \
     -e 'set jsSource to read POSIX file "'"$JS_FILE"'"' \
@@ -127,6 +251,10 @@ RESULT="$(
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
     -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
+    -e 'repeat 20 times' \
+    -e 'if loading of t is false then exit repeat' \
+    -e 'delay 1' \
+    -e 'end repeat' \
     -e 'set active tab index of w to tabIndex' \
     -e 'set index of w to 1' \
     -e 'return execute t javascript jsSource' \
@@ -134,8 +262,29 @@ RESULT="$(
     -e 'end repeat' \
     -e 'end repeat' \
     -e 'return "{\"url\":null,\"title\":null,\"loginRequired\":false,\"hasPunchButton\":false,\"reason\":\"no_existing_pro_104_tab\"}"' \
-    -e 'end tell'
+    -e 'end tell' \
+    2>"$OSASCRIPT_ERROR_FILE"
 )"
+osascript_exit="$?"
+set -e
+
+if [[ "$osascript_exit" -ne 0 ]]; then
+  osascript_error="$(tail -c 2000 "$OSASCRIPT_ERROR_FILE")"
+  if [[ "$osascript_error" == *"透過 AppleScript 執行 JavaScript 的功能已關閉"* ]] || \
+    [[ "$osascript_error" == *"JavaScript from Apple Events is turned off"* ]]; then
+    REASON="chrome_javascript_disabled"
+    DETAIL='Chrome 壞掉：已關閉「允許 Apple 事件的 JavaScript」。請在 Chrome 開啟後執行 bash scripts/clear_timecard_block.sh；guard 會在下次巡檢恢復。'
+    persist_automation_block "$REASON"
+    stop_active_monitor
+    write_result
+    exit "$CHROME_DISABLED_EXIT"
+  fi
+
+  REASON="chrome_automation_failed"
+  DETAIL="${osascript_error:-osascript exit=$osascript_exit}"
+  write_result
+  exit 1
+fi
 
 REASON="$(
   python3 - "$RESULT" <<'PY'
@@ -155,6 +304,12 @@ PY
 if [[ "$REASON" == "session_ready" ]]; then
   STATUS="success"
   DETAIL="session_ready"
+elif [[ "$REASON" == "login_required" ]]; then
+  DETAIL='104 登入失效：已停止自動打卡。請重新登入後執行 bash scripts/clear_timecard_block.sh；guard 會在下次巡檢恢復。'
+  persist_automation_block "$REASON"
+  stop_active_monitor
+  write_result
+  exit "$LOGIN_REQUIRED_EXIT"
 else
   STATUS="failure"
   DETAIL="$REASON"
