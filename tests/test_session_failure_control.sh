@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/104check-session-failure-test.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+PROJECT_DIR="$TMP_DIR/project"
+BIN_DIR="$TMP_DIR/bin"
+mkdir -p "$PROJECT_DIR/scripts" "$PROJECT_DIR/logs" "$PROJECT_DIR/config" "$BIN_DIR"
+
+cp "$ROOT_DIR/scripts/check_104_session.sh" "$PROJECT_DIR/scripts/"
+cp "$ROOT_DIR/scripts/report_timecard_status.sh" "$PROJECT_DIR/scripts/"
+cp "$ROOT_DIR/scripts/is_skip_date.sh" "$PROJECT_DIR/scripts/"
+
+cat >"$PROJECT_DIR/scripts/prepare_chrome_for_timecard.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+
+cat >"$PROJECT_DIR/config/skip_dates.txt" <<'EOF'
+# YYYY-MM-DD reason
+EOF
+
+cat >"$BIN_DIR/osascript" <<'SH'
+#!/usr/bin/env bash
+case "${FAKE_OSASCRIPT_MODE:-}" in
+  chrome_disabled)
+    printf '%s\n' 'Google Chrome發生錯誤：透過 AppleScript 執行 JavaScript 的功能已關閉。 (12)' >&2
+    exit 1
+    ;;
+  login_required)
+    printf '%s\n' '{"url":"https://pro.104.com.tw/psc2/signin?redirectURL=%2Fpsc2","title":"104企業大師 - 私人秘書","loginRequired":true,"hasPunchButton":false,"reason":"login_required"}'
+    exit 0
+    ;;
+  *)
+    printf '%s\n' 'unexpected fake osascript mode' >&2
+    exit 99
+    ;;
+esac
+SH
+
+cat >"$BIN_DIR/pgrep" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+
+cat >"$BIN_DIR/pkill" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$PKILL_CAPTURE"
+SH
+
+cat >"$TMP_DIR/report_timecard.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$REPORT_CAPTURE"
+printf '%s\n' '{"reported":true}'
+SH
+
+chmod +x \
+  "$PROJECT_DIR/scripts/prepare_chrome_for_timecard.sh" \
+  "$BIN_DIR/osascript" \
+  "$BIN_DIR/pgrep" \
+  "$BIN_DIR/pkill" \
+  "$TMP_DIR/report_timecard.sh"
+
+assert_block_reason() {
+  local path="$1"
+  local expected="$2"
+  python3 - "$path" "$expected" <<'PY'
+import json
+import sys
+
+path, expected = sys.argv[1:]
+with open(path, encoding="utf-8") as handle:
+    state = json.load(handle)
+actual = state.get("automationBlockedReason")
+if actual != expected:
+    raise SystemExit(f"expected block={expected!r}, got {actual!r}")
+PY
+}
+
+run_case() {
+  local mode="$1"
+  local expected_exit="$2"
+  local expected_reason="$3"
+  local expected_message="$4"
+  local state_path="$PROJECT_DIR/logs/presence_state.json"
+  local report_capture="$TMP_DIR/report-$mode.txt"
+  local pkill_capture="$TMP_DIR/pkill-$mode.txt"
+
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
+  : >"$report_capture"
+  : >"$pkill_capture"
+
+  set +e
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE="$mode" \
+    REPORT_CAPTURE="$report_capture" \
+    PKILL_CAPTURE="$pkill_capture" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$state_path" \
+    PRESENCE_PGREP_BIN="$BIN_DIR/pgrep" \
+    PRESENCE_PKILL_BIN="$BIN_DIR/pkill" \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/check_104_session.sh" >/dev/null 2>&1
+  local first_exit="$?"
+  set -e
+
+  if [[ "$first_exit" -ne "$expected_exit" ]]; then
+    printf 'expected session exit=%s for %s, got %s\n' "$expected_exit" "$mode" "$first_exit" >&2
+    return 1
+  fi
+  assert_block_reason "$state_path" "$expected_reason"
+  grep -q -- "$expected_message" "$report_capture"
+  grep -q -- '-x presence-native' "$pkill_capture"
+
+  second_output="$(
+    PATH="$BIN_DIR:/usr/bin:/bin" \
+      HOME="$TMP_DIR/home" \
+      FAKE_OSASCRIPT_MODE=unexpected \
+      REPORT_CAPTURE="$report_capture" \
+      PKILL_CAPTURE="$pkill_capture" \
+      TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+      TIMECARD_STATE_PATH="$state_path" \
+      PRESENCE_PGREP_BIN="$BIN_DIR/pgrep" \
+      PRESENCE_PKILL_BIN="$BIN_DIR/pkill" \
+      TODAY=2026-07-13 \
+      bash "$PROJECT_DIR/scripts/check_104_session.sh"
+  )"
+  grep -q "session_check_skipped automation_blocked reason=$expected_reason" <<<"$second_output"
+  if [[ "$(wc -l <"$report_capture" | tr -d ' ')" -ne 1 ]]; then
+    printf 'expected exactly one session notification for %s\n' "$mode" >&2
+    return 1
+  fi
+}
+
+run_case chrome_disabled 20 chrome_javascript_disabled 'Chrome 壞掉'
+run_case login_required 21 login_required '104 登入失效'
+
+run_busy_case() {
+  local state_path="$PROJECT_DIR/logs/presence_state.json"
+  local report_capture="$TMP_DIR/report-busy.txt"
+  local lock_dir="$PROJECT_DIR/logs/.punch_104.lock"
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
+  mkdir -p "$lock_dir"
+  printf '%s\n' "$$" >"$lock_dir/pid"
+  : >"$report_capture"
+
+  output="$(
+    PATH="$BIN_DIR:/usr/bin:/bin" \
+      HOME="$TMP_DIR/home" \
+      FAKE_OSASCRIPT_MODE=unexpected \
+      REPORT_CAPTURE="$report_capture" \
+      TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+      TIMECARD_STATE_PATH="$state_path" \
+      TIMECARD_LOCK_DIR="$lock_dir" \
+      TODAY=2026-07-13 \
+      bash "$PROJECT_DIR/scripts/check_104_session.sh"
+  )"
+  grep -q 'session_check_skipped automation_busy' <<<"$output"
+  [[ ! -s "$report_capture" ]]
+}
+
+run_busy_case
+
+printf '%s\n' 'session failure control tests passed'

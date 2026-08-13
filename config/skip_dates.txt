@@ -1,2 +1,6 @@
 # YYYY-MM-DD reason
 2026-06-15 leave
+2026-07-10 pause
+2026-07-24 early_leave
+2026-07-30 leave
+2026-07-31 leave

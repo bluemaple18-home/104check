@@ -22,6 +22,10 @@ TS="${TIMECARD_TIMESTAMP:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
 URL="https://pro.104.com.tw/psc2"
 RESULT_LOG="$LOG_DIR/104_punch.jsonl"
 NOTIFY_SCRIPT="$SCRIPT_DIR/report_timecard_status.sh"
+STATE_PATH="${TIMECARD_STATE_PATH:-$LOG_DIR/presence_state.json}"
+TODAY="${TODAY:-$(date +"%Y-%m-%d")}"
+LOCK_DIR="${TIMECARD_LOCK_DIR:-$LOG_DIR/.punch_104.lock}"
+CLICK_SCREEN_POINT_SCRIPT="${TIMECARD_CLICK_SCREEN_POINT_SCRIPT:-$SCRIPT_DIR/click_screen_point.sh}"
 STATUS="failure"
 REASON="script_error"
 DETAIL=""
@@ -29,7 +33,18 @@ RESULT="{}"
 CONFIRM_RESULT="{}"
 JS_FILE=""
 CONFIRM_JS_FILE=""
+OSASCRIPT_ERROR_FILE=""
 RESULT_WRITTEN=false
+NOTIFY_ENABLED=true
+LOCK_HELD=false
+
+CHROME_DISABLED_EXIT=20
+LOGIN_REQUIRED_EXIT=21
+PAUSED_EXIT=22
+LOCK_BUSY_EXIT=23
+PUNCH_OUTCOME_UNKNOWN_EXIT=24
+PAGE_CONTRACT_BROKEN_EXIT=25
+AUTOMATION_BLOCKED_EXIT=26
 
 write_result() {
   python3 - "$RESULT_LOG" "$TS" "$EVENT" "$STATUS" "$REASON" "$DETAIL" "$RESULT" "$CONFIRM_RESULT" <<'PY'
@@ -56,12 +71,18 @@ except Exception:
         "raw": confirm_raw[-2000:],
     }
 
+if status == "success":
+    verification = "ui_confirmation_only" if confirm.get("closed") is True else "ui_click_only"
+else:
+    verification = "not_verified"
+
 record = {
     "timestamp": timestamp,
     "event": event,
     "status": status,
     "reason": reason,
     "detail": detail,
+    "verification": verification,
     "result": result,
     "confirm": confirm,
 }
@@ -84,6 +105,7 @@ record = {
     "status": status,
     "reason": reason,
     "detail": detail,
+    "verification": "not_verified",
     "result": {
         "clicked": False,
         "reason": reason or "script_error",
@@ -107,9 +129,78 @@ notify_result() {
     bash "$NOTIFY_SCRIPT" >/dev/null 2>&1 || true
 }
 
+persist_automation_block() {
+  local reason="$1"
+  local blocked_at="$2"
+
+  python3 - "$STATE_PATH" "$TODAY" "$reason" "$blocked_at" <<'PY'
+import json
+import os
+import sys
+
+path, today, reason, blocked_at = sys.argv[1:]
+payload = {}
+try:
+    with open(path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+except Exception:
+    pass
+
+if payload.get("date") != today:
+    payload = {
+        "date": today,
+        "didArrive": False,
+        "didLeave": False,
+    }
+
+payload["automationBlockedReason"] = reason
+payload["automationBlockedAt"] = blocked_at
+
+os.makedirs(os.path.dirname(path), exist_ok=True)
+temporary = f"{path}.tmp"
+with open(temporary, "w", encoding="utf-8") as handle:
+    json.dump(payload, handle, ensure_ascii=False)
+    handle.write("\n")
+os.replace(temporary, path)
+PY
+}
+
+release_punch_lock() {
+  if [[ "$LOCK_HELD" == "true" ]]; then
+    rm -f "$LOCK_DIR/pid"
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+    LOCK_HELD=false
+  fi
+}
+
+acquire_punch_lock() {
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    printf '%s\n' "$$" >"$LOCK_DIR/pid"
+    LOCK_HELD=true
+    return 0
+  fi
+
+  if [[ -f "$LOCK_DIR/pid" ]]; then
+    lock_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [[ "$lock_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$lock_pid" 2>/dev/null; then
+      rm -f "$LOCK_DIR/pid"
+      rmdir "$LOCK_DIR" 2>/dev/null || true
+      if mkdir "$LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" >"$LOCK_DIR/pid"
+        LOCK_HELD=true
+        return 0
+      fi
+    fi
+  fi
+
+  return 1
+}
+
 cleanup_files() {
   [[ -n "$JS_FILE" ]] && rm -f "$JS_FILE"
   [[ -n "$CONFIRM_JS_FILE" ]] && rm -f "$CONFIRM_JS_FILE"
+  [[ -n "$OSASCRIPT_ERROR_FILE" ]] && rm -f "$OSASCRIPT_ERROR_FILE"
+  release_punch_lock
 }
 
 on_exit() {
@@ -118,12 +209,50 @@ on_exit() {
   if [[ "$RESULT_WRITTEN" != "true" ]]; then
     write_fallback_result
   fi
-  notify_result
+  if [[ "$NOTIFY_ENABLED" == "true" ]]; then
+    notify_result
+  fi
   cleanup_files
   exit "$exit_code"
 }
 
 trap on_exit EXIT
+
+if ! acquire_punch_lock; then
+  STATUS="skipped"
+  REASON="punch_in_progress"
+  DETAIL="另一個打卡程序仍在執行"
+  NOTIFY_ENABLED=false
+  write_fallback_result
+  exit "$LOCK_BUSY_EXIT"
+fi
+
+blocked_reason="$(
+  if [[ -f "$STATE_PATH" ]]; then
+    python3 - "$STATE_PATH" "$TODAY" <<'PY'
+import json
+import sys
+
+path, today = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+except Exception:
+    raise SystemExit
+
+if state.get("date") == today:
+    print(str(state.get("automationBlockedReason") or ""))
+PY
+  fi
+)"
+if [[ -n "$blocked_reason" ]]; then
+  STATUS="skipped"
+  REASON="automation_blocked"
+  DETAIL="reason=$blocked_reason"
+  NOTIFY_ENABLED=false
+  write_fallback_result
+  exit "$AUTOMATION_BLOCKED_EXIT"
+fi
 
 bash "$PROJECT_DIR/scripts/prepare_chrome_for_timecard.sh" >/dev/null 2>&1 || true
 
@@ -145,29 +274,63 @@ js_payload='
     candidates: []
   };
 
-  if (location.hostname.includes("bsignin.104.com.tw") || document.body.innerText.includes("登入")) {
+  if (
+    location.hostname.includes("bsignin.104.com.tw") ||
+    location.pathname.includes("/signin") ||
+    document.body.innerText.includes("登入")
+  ) {
     result.reason = "login_required";
     return JSON.stringify(result);
   }
 
-  const nodes = Array.from(document.querySelectorAll("button, a, [role=button], div, span"));
+  const nodes = Array.from(document.querySelectorAll("button, a, [role=button], .btn"));
   const candidates = nodes
     .filter((el) => textOf(el) === punchText && visible(el))
     .map((el) => {
       const rect = el.getBoundingClientRect();
-      return { el, area: rect.width * rect.height, x: rect.x, y: rect.y, w: rect.width, h: rect.height };
+      return {
+        el,
+        tag: el.tagName,
+        cls: String(el.className || "").slice(0, 120),
+        area: rect.width * rect.height,
+        x: rect.x,
+        y: rect.y,
+        w: rect.width,
+        h: rect.height
+      };
     })
     .sort((a, b) => b.area - a.area);
 
-  result.candidates = candidates.slice(0, 5).map(({ area, x, y, w, h }) => ({ area, x, y, w, h }));
+  result.candidates = candidates.slice(0, 5).map(({ tag, cls, area, x, y, w, h }) => ({
+    tag,
+    cls,
+    area,
+    x,
+    y,
+    w,
+    h
+  }));
   const target = candidates[0]?.el;
   if (!target) {
     result.reason = "button_not_found";
     return JSON.stringify(result);
   }
 
-  const clickable = target.closest("button, a, [role=button]") || target;
+  const clickable = target.closest("button, a, [role=button], .btn") || target;
+  result.target = {
+    tag: target.tagName,
+    cls: String(target.className || "").slice(0, 120),
+    clickableTag: clickable.tagName,
+    clickableClass: String(clickable.className || "").slice(0, 120)
+  };
   clickable.scrollIntoView({ block: "center", inline: "center" });
+  const clickableRect = clickable.getBoundingClientRect();
+  const horizontalChrome = Math.max(0, (window.outerWidth - window.innerWidth) / 2);
+  const verticalChrome = Math.max(0, window.outerHeight - window.innerHeight);
+  result.clickPoint = {
+    x: Math.round(window.screenX + horizontalChrome + clickableRect.left + clickableRect.width / 2),
+    y: Math.round(window.screenY + verticalChrome + clickableRect.top + clickableRect.height / 2)
+  };
   clickable.click();
 
   result.clicked = true;
@@ -180,17 +343,25 @@ js_payload='
 
 close_dialog_payload='
 (() => {
-  const okText = "\u78ba\u5b9a";
+  const okTexts = new Set(["\u78ba\u5b9a", "\u78ba\u8a8d", "\u597d", "\u77e5\u9053\u4e86", "\u6211\u77e5\u9053\u4e86", "OK"]);
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     const s = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
   };
   const textOf = (el) => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+  const dialogs = Array.from(document.querySelectorAll("[role=dialog], [aria-modal=true], .modal, .dialog, .swal2-container, .ant-modal, .el-dialog"))
+    .filter(visible);
   const candidates = Array.from(document.querySelectorAll("button, a, [role=button], .btn, span, div"))
-    .filter((el) => visible(el) && textOf(el) === okText);
+    .filter((el) => visible(el) && okTexts.has(textOf(el)));
   const target = candidates.pop();
-  if (!target) return JSON.stringify({ closed: false, reason: "confirm_not_found" });
+  if (!target) {
+    return JSON.stringify({
+      closed: false,
+      reason: dialogs.length ? "confirm_action_not_found" : "no_confirmation_needed",
+      dialogCount: dialogs.length
+    });
+  }
   (target.closest("button, a, [role=button], .btn") || target).click();
   return JSON.stringify({ closed: true, text: textOf(target) });
 })()
@@ -198,31 +369,119 @@ close_dialog_payload='
 
 JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_js.XXXXXX.js")"
 CONFIRM_JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_confirm.XXXXXX.js")"
+OSASCRIPT_ERROR_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_osascript.XXXXXX.log")"
 printf '%s' "$js_payload" > "$JS_FILE"
 printf '%s' "$close_dialog_payload" > "$CONFIRM_JS_FILE"
 
+if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
+  STATUS="skipped"
+  REASON="skip_date"
+  DETAIL="$skip_result"
+  NOTIFY_ENABLED=false
+  write_fallback_result
+  exit "$PAUSED_EXIT"
+fi
+
+set +e
 RESULT="$(
   osascript \
     -e 'set jsSource to read POSIX file "'"$JS_FILE"'"' \
     -e 'tell application "Google Chrome"' \
+    -e 'if (count of windows) = 0 then make new window' \
     -e 'repeat with windowIndex from 1 to count of windows' \
     -e 'set w to window windowIndex' \
     -e 'repeat with tabIndex from 1 to count of tabs of w' \
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
     -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
+    -e 'repeat 20 times' \
+    -e 'if loading of t is false then exit repeat' \
+    -e 'delay 1' \
+    -e 'end repeat' \
     -e 'set active tab index of w to tabIndex' \
     -e 'set index of w to 1' \
     -e 'return execute t javascript jsSource' \
     -e 'end if' \
     -e 'end repeat' \
     -e 'end repeat' \
-    -e 'return "{\"url\":null,\"title\":null,\"event\":\"'"$EVENT"'\",\"clicked\":false,\"reason\":\"no_existing_pro_104_tab\",\"candidates\":[]}"' \
-    -e 'end tell'
+    -e 'set w to front window' \
+    -e 'set t to make new tab at end of tabs of w with properties {URL:"'"$URL"'"}' \
+    -e 'set active tab index of w to (count of tabs of w)' \
+    -e 'set index of w to 1' \
+    -e 'repeat 20 times' \
+    -e 'delay 1' \
+    -e 'set tabUrl to URL of t' \
+    -e 'if loading of t is false and (tabUrl starts with "https://pro.104.com.tw/" or tabUrl starts with "https://bsignin.104.com.tw/") then exit repeat' \
+    -e 'end repeat' \
+    -e 'return execute t javascript jsSource' \
+    -e 'end tell' \
+    2>"$OSASCRIPT_ERROR_FILE"
 )"
+osascript_exit="$?"
+set -e
+
+if [[ "$osascript_exit" -ne 0 ]]; then
+  osascript_error="$(tail -c 2000 "$OSASCRIPT_ERROR_FILE")"
+  if [[ "$osascript_error" == *"透過 AppleScript 執行 JavaScript 的功能已關閉"* ]] || \
+    [[ "$osascript_error" == *"JavaScript from Apple Events is turned off"* ]]; then
+    REASON="chrome_javascript_disabled"
+    DETAIL='Chrome 壞掉：已關閉「允許 Apple 事件的 JavaScript」。請在 Chrome 開啟後執行 bash scripts/clear_timecard_block.sh；guard 會在下次巡檢恢復。'
+    persist_automation_block "$REASON" "$TS"
+    write_fallback_result
+    exit "$CHROME_DISABLED_EXIT"
+  fi
+
+  REASON="punch_outcome_unknown"
+  DETAIL="104 打卡結果不明：Chrome 自動化失敗，無法確認是否已點擊；已停止自動重試，請人工查看 104。${osascript_error:+ 錯誤：$osascript_error}"
+  persist_automation_block "$REASON" "$TS"
+  write_fallback_result
+  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
+fi
+
+IFS=$'\t' read -r result_valid result_clicked PRIMARY_REASON < <(
+  python3 - "$RESULT" <<'PY'
+import json
+import sys
+
+try:
+    payload = json.loads(sys.argv[1])
+except Exception:
+    print("false\tfalse\tinvalid_result_json")
+    raise SystemExit
+
+clicked = payload.get("clicked") is True
+print(f"true\t{str(clicked).lower()}\t{str(payload.get('reason') or '')}")
+PY
+)
+
+if [[ "$result_valid" != "true" ]]; then
+  REASON="punch_outcome_unknown"
+  DETAIL="104 打卡結果不明：Chrome 沒有回傳可解析結果；已停止自動重試，請人工查看 104。"
+  persist_automation_block "$REASON" "$TS"
+  write_result
+  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
+fi
+
+if [[ "$PRIMARY_REASON" == "login_required" ]]; then
+  REASON="login_required"
+  DETAIL='104 登入失效：已停止自動打卡。請重新登入後執行 bash scripts/clear_timecard_block.sh；guard 會在下次巡檢恢復。'
+  persist_automation_block "$REASON" "$TS"
+  write_result
+  exit "$LOGIN_REQUIRED_EXIT"
+fi
+
+if [[ "$result_clicked" != "true" ]]; then
+  REASON="page_contract_broken"
+  DETAIL="104 頁面異常：${PRIMARY_REASON:-not_clicked}；已停止自動重試，請人工確認頁面。"
+  persist_automation_block "$REASON" "$TS"
+  write_result
+  exit "$PAGE_CONTRACT_BROKEN_EXIT"
+fi
 
 sleep 3
 
+printf '' >"$OSASCRIPT_ERROR_FILE"
+set +e
 CONFIRM_RESULT="$(
   osascript \
     -e 'set jsSource to read POSIX file "'"$CONFIRM_JS_FILE"'"' \
@@ -240,49 +499,137 @@ CONFIRM_RESULT="$(
     -e 'end repeat' \
     -e 'end repeat' \
     -e 'return "{\"closed\":false,\"reason\":\"no_existing_pro_104_tab\"}"' \
-    -e 'end tell'
+    -e 'end tell' \
+    2>"$OSASCRIPT_ERROR_FILE"
 )"
+confirm_exit="$?"
+set -e
 
-REASON="$(
-  python3 - "$RESULT" "$CONFIRM_RESULT" <<'PY'
+if [[ "$confirm_exit" -ne 0 ]]; then
+  confirm_error="$(tail -c 2000 "$OSASCRIPT_ERROR_FILE")"
+  REASON="punch_outcome_unknown"
+  DETAIL="104 打卡結果不明：按鈕已點擊，但 Chrome 無法完成確認；已停止自動重試，請人工查看 104。${confirm_error:+ 錯誤：$confirm_error}"
+  persist_automation_block "$REASON" "$TS"
+  write_result
+  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
+fi
+
+IFS=$'\t' read -r confirm_valid confirm_closed confirm_reason < <(
+  python3 - "$CONFIRM_RESULT" <<'PY'
 import json
 import sys
 
 try:
-    payload = json.loads(sys.argv[1])
+    confirm = json.loads(sys.argv[1])
 except Exception:
-    print("invalid_result_json")
+    print("false\tfalse\tinvalid_confirm_json")
     raise SystemExit
 
-try:
-    confirm = json.loads(sys.argv[2])
-except Exception:
-    print("invalid_confirm_json")
-    raise SystemExit
-
-if payload.get("clicked") is not True:
-    print(str(payload.get("reason") or "not_clicked"))
-elif confirm.get("closed") is not True:
-    print(str(confirm.get("reason") or "confirm_not_closed"))
-else:
-    print("")
+closed = confirm.get("closed") is True
+print(f"true\t{str(closed).lower()}\t{str(confirm.get('reason') or '')}")
 PY
-)"
+)
 
-if [[ -z "$REASON" ]]; then
-  STATUS="success"
-  DETAIL="clicked=true"
-else
-  STATUS="failure"
-  DETAIL="clicked=false"
+if [[ "$confirm_valid" != "true" ]]; then
+  REASON="punch_outcome_unknown"
+  DETAIL="104 打卡結果不明：按鈕已點擊，但確認結果為 ${confirm_reason:-unknown}；已停止自動重試，請人工查看 104。"
+  persist_automation_block "$REASON" "$TS"
+  write_result
+  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
 fi
 
+if [[ "$confirm_closed" != "true" ]]; then
+  if [[ "$confirm_reason" == "no_confirmation_needed" ]]; then
+    click_point="$(
+      python3 - "$RESULT" <<'PY'
+import json
+import sys
+
+try:
+    point = json.loads(sys.argv[1]).get("clickPoint") or {}
+    x = int(point["x"])
+    y = int(point["y"])
+except Exception:
+    raise SystemExit(1)
+
+if x < 0 or y < 0:
+    raise SystemExit(1)
+print(f"{x} {y}")
+PY
+    )" || click_point=""
+
+    if [[ -n "$click_point" ]]; then
+      read -r click_x click_y <<<"$click_point"
+      if bash "$CLICK_SCREEN_POINT_SCRIPT" "$click_x" "$click_y"; then
+        sleep 3
+        printf '' >"$OSASCRIPT_ERROR_FILE"
+        set +e
+        CONFIRM_RESULT="$(
+          osascript \
+            -e 'set jsSource to read POSIX file "'"$CONFIRM_JS_FILE"'"' \
+            -e 'tell application "Google Chrome"' \
+            -e 'repeat with windowIndex from 1 to count of windows' \
+            -e 'set w to window windowIndex' \
+            -e 'repeat with tabIndex from 1 to count of tabs of w' \
+            -e 'set t to tab tabIndex of w' \
+            -e 'set tabUrl to URL of t' \
+            -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
+            -e 'set active tab index of w to tabIndex' \
+            -e 'set index of w to 1' \
+            -e 'return execute t javascript jsSource' \
+            -e 'end if' \
+            -e 'end repeat' \
+            -e 'end repeat' \
+            -e 'return "{\"closed\":false,\"reason\":\"no_existing_pro_104_tab\"}"' \
+            -e 'end tell' \
+            2>"$OSASCRIPT_ERROR_FILE"
+        )"
+        confirm_exit="$?"
+        set -e
+
+        if [[ "$confirm_exit" -eq 0 ]]; then
+          IFS=$'\t' read -r confirm_valid confirm_closed confirm_reason < <(
+            python3 - "$CONFIRM_RESULT" <<'PY'
+import json
+import sys
+
+try:
+    confirm = json.loads(sys.argv[1])
+except Exception:
+    print("false\tfalse\tinvalid_confirm_json")
+    raise SystemExit
+
+closed = confirm.get("closed") is True
+print(f"true\t{str(closed).lower()}\t{str(confirm.get('reason') or '')}")
+PY
+          )
+        fi
+      fi
+    fi
+  fi
+
+  if [[ "$confirm_closed" == "true" ]]; then
+    STATUS="success"
+    REASON=""
+    DETAIL="clicked=true confirm=${confirm_reason:-closed} trusted_click_fallback=true"
+    write_result
+    printf '%s\n' "$RESULT"
+    printf '%s\n' "$CONFIRM_RESULT"
+    exit 0
+  fi
+
+  REASON="punch_outcome_unknown"
+  DETAIL="104 打卡結果不明：按鈕已點擊，但確認結果為 ${confirm_reason:-unknown}；已停止自動重試，請人工查看 104。"
+  persist_automation_block "$REASON" "$TS"
+  write_result
+  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
+fi
+
+STATUS="success"
+REASON=""
+DETAIL="clicked=true confirm=${confirm_reason:-closed}"
 write_result
 printf '%s\n' "$RESULT"
 printf '%s\n' "$CONFIRM_RESULT"
 
-if [[ "$STATUS" == "success" ]]; then
-  exit 0
-fi
-
-exit 1
+exit 0

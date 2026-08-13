@@ -22,6 +22,29 @@ if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   exit 0
 fi
 
+blocked_reason="$(
+  if [[ -f "$STATE_PATH" ]]; then
+    /usr/bin/python3 - "$STATE_PATH" "$TODAY" <<'PY'
+import json
+import sys
+
+path, today = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+except Exception:
+    raise SystemExit
+
+if state.get("date") == today:
+    print(str(state.get("automationBlockedReason") or ""))
+PY
+  fi
+)"
+if [[ -n "$blocked_reason" ]]; then
+  printf 'leave_monitor_blocked reason=%s\n' "$blocked_reason"
+  exit 0
+fi
+
 if /usr/bin/pgrep -x presence-native >/dev/null 2>&1; then
   printf 'leave_monitor_already_running target=%s\n' "$TARGET"
   exit 0
@@ -29,10 +52,33 @@ fi
 
 NOW_ISO="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
-# 下班偵測從 18:00 才啟動；先標記今天已完成上班，避免 monitor 重新觸發 arrive。
-printf '{"date":"%s","didArrive":true,"didLeave":false,"lastSeenAt":"%s"}\n' \
-  "$TODAY" \
-  "$NOW_ISO" > "$STATE_PATH"
+# 下班偵測從 18:00 才啟動；保留既有狀態，只補上班完成標記。
+/usr/bin/python3 - "$STATE_PATH" "$TODAY" "$NOW_ISO" <<'PY'
+import json
+import os
+import sys
+
+path, today, now_iso = sys.argv[1:]
+state = {}
+try:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+except Exception:
+    pass
+
+if state.get("date") != today:
+    state = {"date": today, "didLeave": False}
+state["didArrive"] = True
+state["didLeave"] = bool(state.get("didLeave"))
+state["lastSeenAt"] = now_iso
+
+os.makedirs(os.path.dirname(path), exist_ok=True)
+temporary = f"{path}.tmp"
+with open(temporary, "w", encoding="utf-8") as handle:
+    json.dump(state, handle, ensure_ascii=False)
+    handle.write("\n")
+os.replace(temporary, path)
+PY
 
 open "$PROJECT_DIR/PresenceNative.app" --args \
   --monitor \

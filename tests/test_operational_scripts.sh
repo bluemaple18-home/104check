@@ -18,4 +18,11 @@ if SKIP_DATES_PATH="$TMP_DIR/skip_dates.txt" "$ROOT_DIR/scripts/is_skip_date.sh"
   exit 1
 fi
 
+CURRENT_MINUTES=600 TODAY=2026-07-03 "$ROOT_DIR/scripts/start_arrive_monitor.sh" \
+  | grep -q 'arrive_monitor_skipped after_arrive_cutoff'
+
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$ROOT_DIR/tests/test_export_log_freshness.py"
+bash "$ROOT_DIR/tests/test_punch_failure_control.sh"
+bash "$ROOT_DIR/tests/test_session_failure_control.sh"
+bash "$ROOT_DIR/tests/test_cleanup_logs.sh"
+bash "$ROOT_DIR/tests/test_native_click.sh"

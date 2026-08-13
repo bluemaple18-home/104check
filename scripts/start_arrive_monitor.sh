@@ -7,15 +7,59 @@ LOG_DIR="$PROJECT_DIR/logs"
 STATE_PATH="$LOG_DIR/presence_state.json"
 NATIVE_LOG="$LOG_DIR/native_ble.jsonl"
 TODAY="${TODAY:-$(date +"%Y-%m-%d")}"
+CURRENT_MINUTES="${CURRENT_MINUTES:-$((10#$(date +"%H") * 60 + 10#$(date +"%M")))}"
 
 TARGET="${TARGET_BEACON_NAME:-MattPRO17}"
-RSSI_THRESHOLD="${RSSI_THRESHOLD:--60}"
-ARRIVE_TIMEOUT_MINUTES="${ARRIVE_TIMEOUT_MINUTES:-180}"
+RSSI_THRESHOLD="${RSSI_THRESHOLD:--127}"
+ARRIVE_START="${ARRIVE_START:-09:00}"
+ARRIVE_CUTOFF="${ARRIVE_CUTOFF:-10:00}"
+
+arrive_start_minutes=$((10#${ARRIVE_START%:*} * 60 + 10#${ARRIVE_START#*:}))
+arrive_cutoff_minutes=$((10#${ARRIVE_CUTOFF%:*} * 60 + 10#${ARRIVE_CUTOFF#*:}))
+remaining_arrive_minutes=$((arrive_cutoff_minutes - CURRENT_MINUTES))
+if [[ -n "${ARRIVE_TIMEOUT_MINUTES:-}" && "$ARRIVE_TIMEOUT_MINUTES" -lt "$remaining_arrive_minutes" ]]; then
+  effective_timeout_minutes="$ARRIVE_TIMEOUT_MINUTES"
+else
+  effective_timeout_minutes="$remaining_arrive_minutes"
+fi
 
 mkdir -p "$LOG_DIR"
 
 if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   printf 'arrive_monitor_skipped %s\n' "$skip_result"
+  exit 0
+fi
+
+blocked_reason="$(
+  if [[ -f "$STATE_PATH" ]]; then
+    /usr/bin/python3 - "$STATE_PATH" "$TODAY" <<'PY'
+import json
+import sys
+
+path, today = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+except Exception:
+    raise SystemExit
+
+if state.get("date") == today:
+    print(str(state.get("automationBlockedReason") or ""))
+PY
+  fi
+)"
+if [[ -n "$blocked_reason" ]]; then
+  printf 'arrive_monitor_blocked reason=%s\n' "$blocked_reason"
+  exit 0
+fi
+
+if [[ "$CURRENT_MINUTES" -lt "$arrive_start_minutes" ]]; then
+  printf 'arrive_monitor_skipped before_arrive_start current=%s start=%s\n' "$CURRENT_MINUTES" "$arrive_start_minutes"
+  exit 0
+fi
+
+if [[ "$CURRENT_MINUTES" -ge "$arrive_cutoff_minutes" ]]; then
+  printf 'arrive_monitor_skipped after_arrive_cutoff current=%s cutoff=%s\n' "$CURRENT_MINUTES" "$arrive_cutoff_minutes"
   exit 0
 fi
 
@@ -50,9 +94,11 @@ open "$PROJECT_DIR/PresenceNative.app" --args \
   --arrive-command "$PROJECT_DIR/scripts/punch_104_chrome.sh" \
   --present-rssi-threshold "$RSSI_THRESHOLD" \
   --stop-after-arrive \
-  --monitor-timeout-minutes "$ARRIVE_TIMEOUT_MINUTES"
+  --monitor-timeout-minutes "$effective_timeout_minutes"
 
-printf 'arrive_monitor_started target=%s rssi_threshold=%s timeout_minutes=%s\n' \
+printf 'arrive_monitor_started target=%s rssi_threshold=%s timeout_minutes=%s window=%s-%s\n' \
   "$TARGET" \
   "$RSSI_THRESHOLD" \
-  "$ARRIVE_TIMEOUT_MINUTES"
+  "$effective_timeout_minutes" \
+  "$ARRIVE_START" \
+  "$ARRIVE_CUTOFF"
