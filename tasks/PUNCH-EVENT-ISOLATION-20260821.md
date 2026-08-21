@@ -3,6 +3,7 @@ id: PUNCH-EVENT-ISOLATION-20260821
 status: ready
 type: implementation
 role: implementation
+cycle: 0
 chain_id: PUNCH-EVENT-ISOLATION-20260821
 thickness: standard
 risk: medium
@@ -66,7 +67,7 @@ model_reason: 規格已固定，跨 shell 與 Swift 狀態控制但可由回歸�
 - 不執行正式上班或下班打卡。
 - 不改 launchd 排程、登入資訊、macOS 權限或外部服務設定。
 - 不整理或提交主工作區既有的 `PresenceNative.app`、`README.md`、`Sources/PresenceNative/main.swift` 未提交變更；若需要修改重疊檔案，先保留並區分既有差異。
-- 不 commit、push、merge；候選交付停在可重現驗證與完整 diff。
+- 可提交單一候選 commit 供主線驗收；不 push、不 merge。
 
 ## Evidence
 
