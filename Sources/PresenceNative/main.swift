@@ -92,8 +92,6 @@ struct CommandResult {
             return "chrome_javascript_disabled"
         case 21:
             return "login_required"
-        case 24:
-            return "punch_outcome_unknown"
         case 25:
             return "page_contract_broken"
         default:
@@ -105,6 +103,8 @@ struct CommandResult {
         switch exitCode {
         case 22:
             return "paused"
+        case 24:
+            return "punch_outcome_unknown"
         case 26:
             return "automation_blocked"
         default:

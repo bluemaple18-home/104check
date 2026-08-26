@@ -33,6 +33,7 @@ RESULT="{}"
 CONFIRM_RESULT="{}"
 JS_FILE=""
 CONFIRM_JS_FILE=""
+CALENDAR_JS_FILE=""
 OSASCRIPT_ERROR_FILE=""
 RESULT_WRITTEN=false
 NOTIFY_ENABLED=true
@@ -72,7 +73,7 @@ except Exception:
     }
 
 if status == "success":
-    verification = "ui_confirmation_only" if confirm.get("closed") is True else "ui_click_only"
+    verification = "calendar_recorded" if "calendar_recorded" in detail else ("ui_confirmation_only" if confirm.get("closed") is True else "ui_click_only")
 else:
     verification = "not_verified"
 
@@ -165,6 +166,41 @@ os.replace(temporary, path)
 PY
 }
 
+persist_punch_outcome_unknown() {
+  local occurred_at="$1"
+
+  python3 - "$STATE_PATH" "$TODAY" "$EVENT" "$occurred_at" <<'PY'
+import json
+import os
+import sys
+
+path, today, event, occurred_at = sys.argv[1:]
+payload = {}
+try:
+    with open(path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+except Exception:
+    pass
+
+if payload.get("date") != today:
+    payload = {"date": today, "didArrive": False, "didLeave": False}
+
+field = {
+    "arrive": "punchOutcomeUnknownArrive",
+    "leave": "punchOutcomeUnknownLeave",
+}.get(event, "punchOutcomeUnknownManual")
+payload[field] = True
+payload[f"{field}At"] = occurred_at
+
+os.makedirs(os.path.dirname(path), exist_ok=True)
+temporary = f"{path}.tmp"
+with open(temporary, "w", encoding="utf-8") as handle:
+    json.dump(payload, handle, ensure_ascii=False)
+    handle.write("\n")
+os.replace(temporary, path)
+PY
+}
+
 release_punch_lock() {
   if [[ "$LOCK_HELD" == "true" ]]; then
     rm -f "$LOCK_DIR/pid"
@@ -199,6 +235,7 @@ acquire_punch_lock() {
 cleanup_files() {
   [[ -n "$JS_FILE" ]] && rm -f "$JS_FILE"
   [[ -n "$CONFIRM_JS_FILE" ]] && rm -f "$CONFIRM_JS_FILE"
+  [[ -n "$CALENDAR_JS_FILE" ]] && rm -f "$CALENDAR_JS_FILE"
   [[ -n "$OSASCRIPT_ERROR_FILE" ]] && rm -f "$OSASCRIPT_ERROR_FILE"
   release_punch_lock
 }
@@ -254,6 +291,34 @@ if [[ -n "$blocked_reason" ]]; then
   exit "$AUTOMATION_BLOCKED_EXIT"
 fi
 
+event_outcome_unknown="$(
+  if [[ -f "$STATE_PATH" ]]; then
+    python3 - "$STATE_PATH" "$TODAY" "$EVENT" <<'PY'
+import json
+import sys
+
+path, today, event = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as handle:
+        state = json.load(handle)
+except Exception:
+    raise SystemExit
+
+field = {"arrive": "punchOutcomeUnknownArrive", "leave": "punchOutcomeUnknownLeave"}.get(event, "punchOutcomeUnknownManual")
+if state.get("date") == today and state.get(field) is True:
+    print("true")
+PY
+  fi
+)"
+if [[ "$event_outcome_unknown" == "true" ]]; then
+  STATUS="skipped"
+  REASON="punch_outcome_unknown"
+  DETAIL="同一事件先前結果不明，已停止自動重送"
+  NOTIFY_ENABLED=false
+  write_fallback_result
+  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
+fi
+
 bash "$PROJECT_DIR/scripts/prepare_chrome_for_timecard.sh" >/dev/null 2>&1 || true
 
 js_payload='
@@ -271,6 +336,7 @@ js_payload='
     event: "'"$EVENT"'",
     clicked: false,
     reason: null,
+    calendarTimes: (document.body.innerText || "").match(/\\b(?:[01]?\\d|2[0-3]):[0-5]\\d\\b/g) || [],
     candidates: []
   };
 
@@ -367,11 +433,74 @@ close_dialog_payload='
 })()
 '
 
+calendar_payload='
+(() => {
+  const text = document.body.innerText || "";
+  const times = text.match(/\\b(?:[01]?\\d|2[0-3]):[0-5]\\d\\b/g) || [];
+  return JSON.stringify({ reloaded: true, calendarTimes: times });
+})()
+'
+
 JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_js.XXXXXX.js")"
 CONFIRM_JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_confirm.XXXXXX.js")"
+CALENDAR_JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_calendar.XXXXXX.js")"
 OSASCRIPT_ERROR_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_osascript.XXXXXX.log")"
 printf '%s' "$js_payload" > "$JS_FILE"
 printf '%s' "$close_dialog_payload" > "$CONFIRM_JS_FILE"
+printf '%s' "$calendar_payload" > "$CALENDAR_JS_FILE"
+
+calendar_reconciled() {
+  local calendar_exit calendar_valid calendar_recorded
+
+  printf '' >"$OSASCRIPT_ERROR_FILE"
+  set +e
+  CALENDAR_RESULT="$(
+    osascript \
+      -e 'set jsSource to read POSIX file "'"$CALENDAR_JS_FILE"'"' \
+      -e 'tell application "Google Chrome"' \
+      -e 'repeat with windowIndex from 1 to count of windows' \
+      -e 'set w to window windowIndex' \
+      -e 'repeat with tabIndex from 1 to count of tabs of w' \
+      -e 'set t to tab tabIndex of w' \
+      -e 'set tabUrl to URL of t' \
+      -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
+      -e 'set URL of t to tabUrl' \
+      -e 'repeat 20 times' \
+      -e 'if loading of t is false then exit repeat' \
+      -e 'delay 1' \
+      -e 'end repeat' \
+      -e 'return execute t javascript jsSource' \
+      -e 'end if' \
+      -e 'end repeat' \
+      -e 'end repeat' \
+      -e 'return "{\\"reloaded\\":false,\\"calendarTimes\\":[]}"' \
+      -e 'end tell' \
+      2>"$OSASCRIPT_ERROR_FILE"
+  )"
+  calendar_exit="$?"
+  set -e
+
+  [[ "$calendar_exit" -eq 0 ]] || return 1
+  IFS=$'\t' read -r calendar_valid calendar_recorded < <(
+    python3 - "$RESULT" "$CALENDAR_RESULT" <<'PY'
+import json
+import sys
+
+try:
+    before = json.loads(sys.argv[1]).get("calendarTimes") or []
+    after = json.loads(sys.argv[2]).get("calendarTimes") or []
+except Exception:
+    print("false\tfalse")
+    raise SystemExit
+
+before_counts = {value: before.count(value) for value in set(before)}
+after_counts = {value: after.count(value) for value in set(after)}
+recorded = any(after_counts.get(value, 0) > before_counts.get(value, 0) for value in after_counts)
+print(f"true\t{str(recorded).lower()}")
+PY
+  )
+  [[ "$calendar_valid" == "true" && "$calendar_recorded" == "true" ]]
+}
 
 if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   STATUS="skipped"
@@ -433,7 +562,7 @@ if [[ "$osascript_exit" -ne 0 ]]; then
 
   REASON="punch_outcome_unknown"
   DETAIL="104 打卡結果不明：Chrome 自動化失敗，無法確認是否已點擊；已停止自動重試，請人工查看 104。${osascript_error:+ 錯誤：$osascript_error}"
-  persist_automation_block "$REASON" "$TS"
+  persist_punch_outcome_unknown "$TS"
   write_fallback_result
   exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
 fi
@@ -457,7 +586,7 @@ PY
 if [[ "$result_valid" != "true" ]]; then
   REASON="punch_outcome_unknown"
   DETAIL="104 打卡結果不明：Chrome 沒有回傳可解析結果；已停止自動重試，請人工查看 104。"
-  persist_automation_block "$REASON" "$TS"
+  persist_punch_outcome_unknown "$TS"
   write_result
   exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
 fi
@@ -507,11 +636,7 @@ set -e
 
 if [[ "$confirm_exit" -ne 0 ]]; then
   confirm_error="$(tail -c 2000 "$OSASCRIPT_ERROR_FILE")"
-  REASON="punch_outcome_unknown"
-  DETAIL="104 打卡結果不明：按鈕已點擊，但 Chrome 無法完成確認；已停止自動重試，請人工查看 104。${confirm_error:+ 錯誤：$confirm_error}"
-  persist_automation_block "$REASON" "$TS"
-  write_result
-  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
+  CONFIRM_RESULT="{\"closed\":false,\"reason\":\"confirm_unavailable\"}"
 fi
 
 IFS=$'\t' read -r confirm_valid confirm_closed confirm_reason < <(
@@ -531,16 +656,20 @@ PY
 )
 
 if [[ "$confirm_valid" != "true" ]]; then
-  REASON="punch_outcome_unknown"
-  DETAIL="104 打卡結果不明：按鈕已點擊，但確認結果為 ${confirm_reason:-unknown}；已停止自動重試，請人工查看 104。"
-  persist_automation_block "$REASON" "$TS"
-  write_result
-  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
+  confirm_reason="${confirm_reason:-invalid_confirm_json}"
 fi
 
-if [[ "$confirm_closed" != "true" ]]; then
-  if [[ "$confirm_reason" == "no_confirmation_needed" ]]; then
-    click_point="$(
+if calendar_reconciled; then
+  STATUS="success"
+  REASON=""
+  DETAIL="clicked=true calendar_recorded=true confirm=${confirm_reason:-not_checked}"
+  write_result
+  printf '%s\n' "$RESULT"
+  printf '%s\n' "$CONFIRM_RESULT"
+  exit 0
+fi
+
+click_point="$(
       python3 - "$RESULT" <<'PY'
 import json
 import sys
@@ -556,12 +685,21 @@ if x < 0 or y < 0:
     raise SystemExit(1)
 print(f"{x} {y}")
 PY
-    )" || click_point=""
+  )" || click_point=""
 
-    if [[ -n "$click_point" ]]; then
+if [[ -n "$click_point" ]]; then
       read -r click_x click_y <<<"$click_point"
       if bash "$CLICK_SCREEN_POINT_SCRIPT" "$click_x" "$click_y"; then
         sleep 3
+        if calendar_reconciled; then
+          STATUS="success"
+          REASON=""
+          DETAIL="clicked=true calendar_recorded=true trusted_click_fallback=true confirm=${confirm_reason:-not_checked}"
+          write_result
+          printf '%s\n' "$RESULT"
+          printf '%s\n' "$CONFIRM_RESULT"
+          exit 0
+        fi
         printf '' >"$OSASCRIPT_ERROR_FILE"
         set +e
         CONFIRM_RESULT="$(
@@ -605,31 +743,10 @@ PY
           )
         fi
       fi
-    fi
-  fi
-
-  if [[ "$confirm_closed" == "true" ]]; then
-    STATUS="success"
-    REASON=""
-    DETAIL="clicked=true confirm=${confirm_reason:-closed} trusted_click_fallback=true"
-    write_result
-    printf '%s\n' "$RESULT"
-    printf '%s\n' "$CONFIRM_RESULT"
-    exit 0
-  fi
-
-  REASON="punch_outcome_unknown"
-  DETAIL="104 打卡結果不明：按鈕已點擊，但確認結果為 ${confirm_reason:-unknown}；已停止自動重試，請人工查看 104。"
-  persist_automation_block "$REASON" "$TS"
-  write_result
-  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
 fi
 
-STATUS="success"
-REASON=""
-DETAIL="clicked=true confirm=${confirm_reason:-closed}"
+REASON="punch_outcome_unknown"
+DETAIL="104 打卡結果不明：月曆重載後沒有新增時間紀錄；已停止本次事件自動重試，請人工查看 104。"
+persist_punch_outcome_unknown "$TS"
 write_result
-printf '%s\n' "$RESULT"
-printf '%s\n' "$CONFIRM_RESULT"
-
-exit 0
+exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
