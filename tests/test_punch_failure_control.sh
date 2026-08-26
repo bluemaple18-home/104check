@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/104check-punch-failure-test.XXXXXX")"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'rc=$?; rm -rf "$TMP_DIR"; exit "$rc"' EXIT
 
 PROJECT_DIR="$TMP_DIR/project"
 BIN_DIR="$TMP_DIR/bin"
@@ -12,6 +12,7 @@ mkdir -p "$PROJECT_DIR/scripts" "$PROJECT_DIR/logs" "$PROJECT_DIR/config" "$BIN_
 cp "$ROOT_DIR/scripts/punch_104_chrome.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/report_timecard_status.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/start_arrive_monitor.sh" "$PROJECT_DIR/scripts/"
+cp "$ROOT_DIR/scripts/start_leave_monitor.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/ensure_workday_monitor.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/cleanup_logs.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/is_skip_date.sh" "$PROJECT_DIR/scripts/"
@@ -54,8 +55,10 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
       printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
-    else
+    elif [[ "$count" -eq 2 ]]; then
       printf '%s\n' '{"closed":true,"text":"確定"}'
+    else
+      printf '%s\n' '{"reloaded":true,"calendarTimes":["09:25"]}'
     fi
     exit 0
     ;;
@@ -82,8 +85,40 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
       printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"clickPoint":{"x":500,"y":300},"candidates":[{"area":100}]}'
     elif [[ "$count" -eq 2 ]]; then
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    elif [[ "$count" -eq 3 ]]; then
+      printf '%s\n' '{"reloaded":true,"calendarTimes":[]}'
     else
-      printf '%s\n' '{"closed":true,"text":"確定"}'
+      printf '%s\n' '{"reloaded":true,"calendarTimes":["09:25"]}'
+    fi
+    exit 0
+    ;;
+  calendar_recorded_no_confirm)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+    elif [[ "$count" -eq 2 ]]; then
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    else
+      printf '%s\n' '{"reloaded":true,"calendarTimes":["09:25"]}'
+    fi
+    exit 0
+    ;;
+  calendar_absent)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"clickPoint":{"x":500,"y":300},"candidates":[{"area":100}]}'
+    elif [[ "$count" -eq 2 ]]; then
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    else
+      printf '%s\n' '{"reloaded":true,"calendarTimes":[]}'
     fi
     exit 0
     ;;
@@ -141,6 +176,8 @@ path, field, expected = sys.argv[1:]
 with open(path, encoding="utf-8") as handle:
     payload = json.load(handle)
 actual = payload.get(field)
+if expected in {"true", "false"}:
+    expected = expected == "true"
 if actual != expected:
     raise SystemExit(f"expected {field}={expected!r}, got {actual!r}")
 PY
@@ -256,7 +293,6 @@ run_fatal_case() {
 
 run_fatal_case chrome_disabled 20 chrome_javascript_disabled 'Chrome 壞掉'
 run_fatal_case login_required 21 login_required '104 登入失效'
-run_fatal_case confirm_missing 24 punch_outcome_unknown '打卡結果不明'
 run_fatal_case button_not_found 25 page_contract_broken '104 頁面異常'
 
 run_pause_case() {
@@ -352,7 +388,7 @@ run_ui_success_case() {
     bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
 
   assert_last_log_field "$result_log" status success
-  assert_last_log_field "$result_log" verification ui_confirmation_only
+  assert_last_log_field "$result_log" verification calendar_recorded
 }
 
 run_trusted_click_fallback_case() {
@@ -380,7 +416,74 @@ run_trusted_click_fallback_case() {
 
   grep -qx '500 300' "$click_capture"
   assert_last_log_field "$result_log" status success
-  assert_last_log_field "$result_log" verification ui_confirmation_only
+  assert_last_log_field "$result_log" verification calendar_recorded
+}
+
+run_calendar_reconciliation_case() {
+  local report_capture="$TMP_DIR/report-calendar-recorded.txt"
+  local counter_file="$TMP_DIR/osascript-calendar-recorded-count.txt"
+  local click_capture="$TMP_DIR/calendar-recorded-click.txt"
+  local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  : >"$report_capture"
+  : >"$counter_file"
+  : >"$click_capture"
+
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=calendar_recorded_no_confirm \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    CLICK_CAPTURE="$click_capture" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_CLICK_SCREEN_POINT_SCRIPT="$TMP_DIR/click_screen_point.sh" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$PROJECT_DIR/logs/presence_state.json" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:11Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
+
+  [[ ! -s "$click_capture" ]]
+  assert_last_log_field "$result_log" status success
+  assert_last_log_field "$result_log" verification calendar_recorded
+}
+
+run_event_isolation_case() {
+  local report_capture="$TMP_DIR/report-calendar-absent.txt"
+  local counter_file="$TMP_DIR/osascript-calendar-absent-count.txt"
+  local click_capture="$TMP_DIR/calendar-absent-click.txt"
+  local state_path="$PROJECT_DIR/logs/presence_state.json"
+  : >"$report_capture"
+  : >"$counter_file"
+  : >"$click_capture"
+
+  set +e
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=calendar_absent \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    CLICK_CAPTURE="$click_capture" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_CLICK_SCREEN_POINT_SCRIPT="$TMP_DIR/click_screen_point.sh" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$state_path" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:56:11Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null 2>&1
+  local exit_code="$?"
+  set -e
+
+  [[ "$exit_code" -eq 24 ]]
+  grep -qx '500 300' "$click_capture"
+  assert_json_field_absent "$state_path" automationBlockedReason
+  assert_json_field "$state_path" punchOutcomeUnknownArrive true
+
+  CURRENT_MINUTES=1100 \
+    TODAY=2026-07-13 \
+    PATH="$BIN_DIR:/usr/bin:/bin" \
+    OPEN_CAPTURE="$TMP_DIR/open-leave-after-unknown.txt" \
+    CAPACITY_GUARD_SCRIPT=/usr/bin/true \
+    bash "$PROJECT_DIR/scripts/ensure_workday_monitor.sh"
 }
 
 run_existing_block_case() {
@@ -414,6 +517,8 @@ run_lock_case
 run_click_target_contract_case
 run_ui_success_case
 run_trusted_click_fallback_case
+run_calendar_reconciliation_case
+run_event_isolation_case
 run_existing_block_case
 
 printf '%s\n' 'punch failure control tests passed'
