@@ -164,4 +164,35 @@ run_busy_case() {
 
 run_busy_case
 
+run_agent_state_round_trip_case() {
+  local swift_file="$TMP_DIR/agent-state-round-trip.swift"
+
+  sed -n '/^struct AgentState: Codable {/,/^}/p' "$ROOT_DIR/Sources/PresenceNative/main.swift" >"$swift_file"
+  cat >>"$swift_file" <<'SWIFT'
+import Foundation
+
+let input = """
+{"date":"2026-07-13","didArrive":false,"didLeave":false}
+""".data(using: .utf8)!
+var state = try JSONDecoder().decode(AgentState.self, from: input)
+state.recordPunchOutcomeUnknown(event: "arrive", at: "2026-07-13T01:27:32Z")
+state.recordPunchOutcomeUnknown(event: "leave_after_absent", at: "2026-07-13T09:00:00Z")
+let output = try JSONEncoder().encode(state)
+let payload = try JSONSerialization.jsonObject(with: output) as! [String: Any]
+guard payload["punchOutcomeUnknownArrive"] as? Bool == true,
+      payload["punchOutcomeUnknownLeave"] as? Bool == true,
+      payload["punchOutcomeUnknownArriveAt"] as? String == "2026-07-13T01:27:32Z",
+      payload["punchOutcomeUnknownLeaveAt"] as? String == "2026-07-13T09:00:00Z" else {
+    fatalError("punch outcome unknown fields were not preserved")
+}
+SWIFT
+
+  DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
+    CLANG_MODULE_CACHE_PATH="$TMP_DIR/clang-module-cache" \
+    SWIFTPM_MODULECACHE_OVERRIDE="$TMP_DIR/swift-module-cache" \
+    swift "$swift_file" >/dev/null
+}
+
+run_agent_state_round_trip_case
+
 printf '%s\n' 'session failure control tests passed'
