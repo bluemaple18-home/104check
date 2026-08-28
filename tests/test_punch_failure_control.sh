@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export TIMECARD_CALENDAR_POLL_INTERVAL_SECONDS=0
+export TIMECARD_CALENDAR_POLL_ATTEMPTS=20
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/104check-punch-failure-test.XXXXXX")"
 trap 'rc=$?; rm -rf "$TMP_DIR"; exit "$rc"' EXIT
 
@@ -30,6 +32,91 @@ EOF
 
 cat >"$BIN_DIR/osascript" <<'SH'
 #!/usr/bin/env bash
+if [[ "$*" == *timecard_104_calendar* ]]; then
+  count_file="${OSASCRIPT_COUNTER_FILE:?}"
+  calendar_counter="${count_file}.calendar"
+  count=0
+  [[ -f "$calendar_counter" ]] && count="$(cat "$calendar_counter")"
+  count=$((count + 1))
+  printf '%s\n' "$count" >"$calendar_counter"
+  case "${FAKE_OSASCRIPT_MODE:-}" in
+    baseline_delayed_old)
+      if [[ "$count" -le 20 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
+      fi
+      ;;
+    calendar_delayed)
+      if [[ "$count" -le 2 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      elif [[ "$count" -eq 3 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","09:27"]}'
+      fi
+      ;;
+    calendar_replacement)
+      if [[ "$count" -le 2 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","13:39"]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:02"]}'
+      fi
+      ;;
+    empty_today_then_recorded)
+      if [[ "$count" -le 2 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
+      fi
+      ;;
+    delayed_empty_today_then_recorded)
+      if [[ "$count" -eq 1 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+      elif [[ "$count" -le 3 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
+      fi
+      ;;
+    late_post_click_recorded)
+      if [[ "$count" -le 2 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      elif [[ "$count" -le 10 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:02"]}'
+      fi
+      ;;
+    confirm_optional)
+      if [[ "$count" -le 2 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      elif [[ "$count" -le 22 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:00"]}'
+      fi
+      ;;
+    calendar_absent)
+      printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      ;;
+    calendar_recorded_no_confirm)
+      if [[ "$count" -le 2 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:00"]}'
+      fi
+      ;;
+    *)
+      if [[ "$count" -le 2 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:00"]}'
+      fi
+      ;;
+  esac
+  exit 0
+fi
 case "${FAKE_OSASCRIPT_MODE:-}" in
   chrome_disabled)
     printf '%s\n' 'Google Chrome發生錯誤：透過 AppleScript 執行 JavaScript 的功能已關閉。 (12)' >&2
@@ -85,7 +172,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
       printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"clickPoint":{"x":500,"y":300},"candidates":[{"area":100}]}'
     elif [[ "$count" -eq 2 ]]; then
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
-    elif [[ "$count" -eq 3 ]]; then
+    elif [[ "$count" -le 7 ]]; then
       printf '%s\n' '{"reloaded":true,"calendarTimes":[]}'
     else
       printf '%s\n' '{"reloaded":true,"calendarTimes":["09:25"]}'
@@ -104,6 +191,91 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     else
       printf '%s\n' '{"reloaded":true,"calendarTimes":["09:25"]}'
+    fi
+    exit 0
+    ;;
+  calendar_delayed)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+    elif [[ "$count" -eq 2 ]]; then
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    elif [[ "$count" -eq 3 ]]; then
+      printf '%s\n' '{"reloaded":true,"calendarTimes":[]}'
+    else
+      printf '%s\n' '{"reloaded":true,"calendarTimes":["09:27"]}'
+    fi
+    exit 0
+    ;;
+  calendar_replacement)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+    else
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    fi
+    exit 0
+    ;;
+  empty_today_then_recorded)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+    else
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    fi
+    exit 0
+    ;;
+  delayed_empty_today_then_recorded)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+    else
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    fi
+    exit 0
+    ;;
+  late_post_click_recorded)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+    else
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    fi
+    exit 0
+    ;;
+  baseline_delayed_old)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      printf '%s\n' action >>"$ACTION_CAPTURE"
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+    elif [[ "$count" -eq 2 ]]; then
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    else
+      printf '%s\n' '{"reloaded":true,"calendarTimes":["09:27"]}'
     fi
     exit 0
     ;;
@@ -234,6 +406,7 @@ run_fatal_case() {
   printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
   : >"$report_capture"
 
+  set +e
   set +e
   PATH="$BIN_DIR:/usr/bin:/bin" \
     HOME="$TMP_DIR/home" \
@@ -391,7 +564,7 @@ run_ui_success_case() {
   assert_last_log_field "$result_log" verification calendar_recorded
 }
 
-run_trusted_click_fallback_case() {
+run_timeout_no_second_click_case() {
   local report_capture="$TMP_DIR/report-trusted-fallback.txt"
   local counter_file="$TMP_DIR/osascript-trusted-fallback-count.txt"
   local click_capture="$TMP_DIR/trusted-click.txt"
@@ -400,6 +573,7 @@ run_trusted_click_fallback_case() {
   : >"$counter_file"
   : >"$click_capture"
 
+  set +e
   PATH="$BIN_DIR:/usr/bin:/bin" \
     HOME="$TMP_DIR/home" \
     FAKE_OSASCRIPT_MODE=confirm_optional \
@@ -412,11 +586,14 @@ run_trusted_click_fallback_case() {
     TIMECARD_EVENT=arrive \
     TIMECARD_TIMESTAMP=2026-07-13T01:54:11Z \
     TODAY=2026-07-13 \
-    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null 2>&1
+  local exit_code="$?"
+  set -e
 
-  grep -qx '500 300' "$click_capture"
-  assert_last_log_field "$result_log" status success
-  assert_last_log_field "$result_log" verification calendar_recorded
+  [[ "$exit_code" -eq 24 ]]
+  [[ ! -s "$click_capture" ]]
+  assert_last_log_field "$result_log" reason punch_outcome_unknown
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$PROJECT_DIR/logs/presence_state.json"
 }
 
 run_calendar_reconciliation_case() {
@@ -447,11 +624,156 @@ run_calendar_reconciliation_case() {
   assert_last_log_field "$result_log" verification calendar_recorded
 }
 
+run_delayed_calendar_reconciliation_case() {
+  local report_capture="$TMP_DIR/report-calendar-delayed.txt"
+  local counter_file="$TMP_DIR/osascript-calendar-delayed-count.txt"
+  local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  : >"$report_capture"
+  : >"$counter_file"
+
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=calendar_delayed \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$PROJECT_DIR/logs/presence_state.json" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:31Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
+
+  [[ "$(cat "${counter_file}.calendar")" -ge 4 ]]
+  assert_last_log_field "$result_log" status success
+  assert_last_log_field "$result_log" verification calendar_recorded
+}
+
+run_calendar_replacement_case() {
+  local report_capture="$TMP_DIR/report-calendar-replacement.txt"
+  local counter_file="$TMP_DIR/osascript-calendar-replacement-count.txt"
+  local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  : >"$report_capture"
+  : >"$counter_file"
+
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=calendar_replacement \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$PROJECT_DIR/logs/presence_state.json" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:36Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
+
+  assert_last_log_field "$result_log" status success
+  assert_last_log_field "$result_log" verification calendar_recorded
+}
+
+run_empty_today_baseline_case() {
+  local report_capture="$TMP_DIR/report-empty-today.txt"
+  local counter_file="$TMP_DIR/osascript-empty-today-count.txt"
+  local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  : >"$report_capture"
+  : >"$counter_file"
+
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=empty_today_then_recorded \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$PROJECT_DIR/logs/presence_state.json" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:38Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
+
+  [[ "$(cat "$counter_file")" -eq 2 ]]
+  assert_last_log_field "$result_log" status success
+  assert_last_log_field "$result_log" verification calendar_recorded
+}
+
+run_delayed_empty_today_baseline_case() {
+  local report_capture="$TMP_DIR/report-delayed-empty-today.txt"
+  local counter_file="$TMP_DIR/osascript-delayed-empty-today-count.txt"
+  local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  : >"$report_capture"
+  : >"$counter_file"
+
+  PATH="$BIN_DIR:/usr/bin:/bin" HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=delayed_empty_today_then_recorded OSASCRIPT_COUNTER_FILE="$counter_file" \
+    REPORT_CAPTURE="$report_capture" TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$PROJECT_DIR/logs/presence_state.json" TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:39Z TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
+
+  [[ "$(cat "${counter_file}.calendar")" -ge 4 ]]
+  assert_last_log_field "$result_log" status success
+}
+
+run_late_post_click_reconciliation_case() {
+  local report_capture="$TMP_DIR/report-late-post-click.txt"
+  local counter_file="$TMP_DIR/osascript-late-post-click-count.txt"
+  local click_capture="$TMP_DIR/late-post-click.txt"
+  local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  : >"$report_capture"
+  : >"$counter_file"
+  : >"$click_capture"
+
+  PATH="$BIN_DIR:/usr/bin:/bin" HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=late_post_click_recorded OSASCRIPT_COUNTER_FILE="$counter_file" \
+    CLICK_CAPTURE="$click_capture" REPORT_CAPTURE="$report_capture" \
+    TIMECARD_CLICK_SCREEN_POINT_SCRIPT="$TMP_DIR/click_screen_point.sh" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$PROJECT_DIR/logs/presence_state.json" TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:40Z TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
+
+  [[ "$(cat "${counter_file}.calendar")" -ge 11 ]]
+  [[ ! -s "$click_capture" ]]
+  [[ "$(cat "$counter_file")" -eq 2 ]]
+  assert_last_log_field "$result_log" status success
+}
+
+run_baseline_delay_fail_closed_case() {
+  local report_capture="$TMP_DIR/report-baseline-delayed.txt"
+  local counter_file="$TMP_DIR/osascript-baseline-delayed-count.txt"
+  local action_capture="$TMP_DIR/baseline-delayed-action.txt"
+  local state_path="$PROJECT_DIR/logs/presence_state.json"
+  : >"$report_capture"
+  : >"$counter_file"
+  : >"$action_capture"
+
+  set +e
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=baseline_delayed_old \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    ACTION_CAPTURE="$action_capture" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$state_path" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:41Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null 2>&1
+  local exit_code="$?"
+  set -e
+
+  [[ "$exit_code" -eq 25 ]]
+  [[ ! -s "$action_capture" ]]
+  assert_json_field "$state_path" automationBlockedReason calendar_baseline_not_ready
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
+}
+
 run_event_isolation_case() {
   local report_capture="$TMP_DIR/report-calendar-absent.txt"
   local counter_file="$TMP_DIR/osascript-calendar-absent-count.txt"
   local click_capture="$TMP_DIR/calendar-absent-click.txt"
   local state_path="$PROJECT_DIR/logs/presence_state.json"
+  local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
   : >"$report_capture"
   : >"$counter_file"
   : >"$click_capture"
@@ -474,9 +796,44 @@ run_event_isolation_case() {
   set -e
 
   [[ "$exit_code" -eq 24 ]]
-  grep -qx '500 300' "$click_capture"
+  [[ ! -s "$click_capture" ]]
   assert_json_field_absent "$state_path" automationBlockedReason
   assert_json_field "$state_path" punchOutcomeUnknownArrive true
+
+  local first_osascript_count first_click_count
+  first_osascript_count="$(cat "$counter_file")"
+  first_click_count="$(wc -l <"$click_capture" | tr -d ' ')"
+
+  set +e
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=calendar_absent \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    CLICK_CAPTURE="$click_capture" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_CLICK_SCREEN_POINT_SCRIPT="$TMP_DIR/click_screen_point.sh" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$state_path" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:57:11Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null 2>&1
+  local second_exit_code="$?"
+  set -e
+
+  [[ "$second_exit_code" -eq 24 ]]
+  [[ "$(cat "$counter_file")" == "$first_osascript_count" ]]
+  [[ "$(wc -l <"$click_capture" | tr -d ' ')" == "$first_click_count" ]]
+  python3 - "$result_log" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    entries = [json.loads(line) for line in handle if line.strip()]
+last = entries[-1]
+if last.get("reason") != "punch_outcome_unknown" or last.get("result", {}).get("clicked") is not False:
+    raise SystemExit(f"unexpected retry record: {last}")
+PY
 
   CURRENT_MINUTES=1100 \
     TODAY=2026-07-13 \
@@ -516,8 +873,14 @@ run_pause_case
 run_lock_case
 run_click_target_contract_case
 run_ui_success_case
-run_trusted_click_fallback_case
+run_timeout_no_second_click_case
 run_calendar_reconciliation_case
+run_delayed_calendar_reconciliation_case
+run_calendar_replacement_case
+run_empty_today_baseline_case
+run_delayed_empty_today_baseline_case
+run_late_post_click_reconciliation_case
+run_baseline_delay_fail_closed_case
 run_event_isolation_case
 run_existing_block_case
 

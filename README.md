@@ -124,7 +124,7 @@ TIMECARD_REPORT_BIN="${TIMECARD_REPORT_BIN:-$NEWCLAWD_DIR/scripts/send_timecard_
 - 只看到 `command_started` 不算完成。
 - `PresenceNative` 會等待打卡腳本結束；腳本 exit code 為 `0` 才會把當天狀態標記為完成。
 - `scripts/punch_104_chrome.sh` 無論成功或失敗都必須寫入 `logs/104_punch.jsonl`，並呼叫通知腳本。
-- 成功需要同時滿足 `clicked=true` 與 `confirm.closed=true`。若 DOM 合成點擊後 3 秒仍完全沒有確認框，會用同一座標補一次 macOS 實體滑鼠點擊；仍沒有確認框才視為不明並停止自動重試。
+- 成功必須在打卡後 20 秒內，從今天的 104 出勤列核對到正式時間相對穩定基準已有變化。若確認框或正式時間未能完成核對，一律標記為 `punch_outcome_unknown` 並停止自動重試；流程不會再執行第二次或實體滑鼠點擊。
 - `logs/104_punch.jsonl` 的 `verification=ui_confirmation_only` 只代表 UI 層確認；在 authoritative verification 卡完成前，不宣稱已由伺服器端重查。
 
 104 登入狀態預檢：
@@ -148,7 +148,15 @@ bash scripts/start_arrive_monitor.sh
 
 若 Chrome 關閉「允許 Apple 事件的 JavaScript」，通知會直接顯示「Chrome 壞掉」；若 104 session 失效，通知會顯示「104 登入失效」。這兩種錯誤都會立即停止 monitor 並寫入當日 blocked state，guard 不會重複拉起或洗通知。人工修復後執行：
 
-若確認框已出現、但找不到可用的確認動作，流程會回報「104 打卡結果不明」並停止，不會再點打卡；只有完全沒有確認框時才允許一次實體滑鼠 fallback。若頁面已登入但找不到打卡控制項，會回報「104 頁面異常」並停止。
+若搬移專案或重新簽署 `PresenceNative.app` 後出現 `native_click_access=denied`，先重新請求 macOS 原生點擊權限：
+
+```bash
+PresenceNative.app/Contents/MacOS/presence-native --request-click-access
+```
+
+系統授權後再清除當日 blocked state。
+
+若確認框或今天的正式打卡時間未能在 20 秒內完成核對，流程會回報 `punch_outcome_unknown` 並停止，不會再次點擊。若頁面已登入但找不到打卡控制項，會回報「104 頁面異常」並停止。
 
 ```bash
 bash scripts/clear_timecard_block.sh

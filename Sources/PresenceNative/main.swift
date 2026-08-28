@@ -4,6 +4,15 @@ import Darwin
 import Foundation
 
 func runNativeClickIfRequested(arguments: [String]) -> Never? {
+    if arguments.count == 2, arguments[1] == "--request-click-access" {
+        if CGRequestPostEventAccess() {
+            print("native_click_access=granted")
+            exit(0)
+        }
+        fputs("native_click_access=denied\n", stderr)
+        exit(4)
+    }
+
     if arguments.count == 2, arguments[1] == "--check-click-access" {
         if CGPreflightPostEventAccess() {
             print("native_click_access=granted")
@@ -75,6 +84,23 @@ struct AgentState: Codable {
     var lastLeaveAttemptAt: String?
     var automationBlockedReason: String?
     var automationBlockedAt: String?
+    var punchOutcomeUnknownArrive: Bool?
+    var punchOutcomeUnknownArriveAt: String?
+    var punchOutcomeUnknownLeave: Bool?
+    var punchOutcomeUnknownLeaveAt: String?
+
+    mutating func recordPunchOutcomeUnknown(event: String, at timestamp: String) {
+        switch event {
+        case "arrive":
+            punchOutcomeUnknownArrive = true
+            punchOutcomeUnknownArriveAt = timestamp
+        case "leave", "leave_after_absent":
+            punchOutcomeUnknownLeave = true
+            punchOutcomeUnknownLeaveAt = timestamp
+        default:
+            break
+        }
+    }
 }
 
 struct CommandResult {
@@ -290,6 +316,9 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
                 saveState()
                 stopMonitor(reason: "arrive_blocked_\(reason)")
             } else if let reason = result.terminalStopReason {
+                if reason == "punch_outcome_unknown" {
+                    state.recordPunchOutcomeUnknown(event: "arrive", at: nowString)
+                }
                 saveState()
                 stopMonitor(reason: "arrive_\(reason)")
             } else {
@@ -348,6 +377,9 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             saveState()
             stopMonitor(reason: "leave_blocked_\(reason)")
         } else if let reason = result.terminalStopReason {
+            if reason == "punch_outcome_unknown" {
+                state.recordPunchOutcomeUnknown(event: "leave_after_absent", at: formatter.string(from: now))
+            }
             saveState()
             stopMonitor(reason: "leave_\(reason)")
         } else {
@@ -536,7 +568,11 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             lastArriveAttemptAt: nil,
             lastLeaveAttemptAt: nil,
             automationBlockedReason: nil,
-            automationBlockedAt: nil
+            automationBlockedAt: nil,
+            punchOutcomeUnknownArrive: nil,
+            punchOutcomeUnknownArriveAt: nil,
+            punchOutcomeUnknownLeave: nil,
+            punchOutcomeUnknownLeaveAt: nil
         )
         saveState()
         emitAgentEvent("new_day", detail: today, rssi: nil)
@@ -584,7 +620,11 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
                 lastArriveAttemptAt: nil,
                 lastLeaveAttemptAt: nil,
                 automationBlockedReason: nil,
-                automationBlockedAt: nil
+                automationBlockedAt: nil,
+                punchOutcomeUnknownArrive: nil,
+                punchOutcomeUnknownArriveAt: nil,
+                punchOutcomeUnknownLeave: nil,
+                punchOutcomeUnknownLeaveAt: nil
             )
         }
         if state.date == today {
@@ -598,7 +638,11 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             lastArriveAttemptAt: nil,
             lastLeaveAttemptAt: nil,
             automationBlockedReason: nil,
-            automationBlockedAt: nil
+            automationBlockedAt: nil,
+            punchOutcomeUnknownArrive: nil,
+            punchOutcomeUnknownArriveAt: nil,
+            punchOutcomeUnknownLeave: nil,
+            punchOutcomeUnknownLeaveAt: nil
         )
     }
 

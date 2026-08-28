@@ -25,12 +25,12 @@ NOTIFY_SCRIPT="$SCRIPT_DIR/report_timecard_status.sh"
 STATE_PATH="${TIMECARD_STATE_PATH:-$LOG_DIR/presence_state.json}"
 TODAY="${TODAY:-$(date +"%Y-%m-%d")}"
 LOCK_DIR="${TIMECARD_LOCK_DIR:-$LOG_DIR/.punch_104.lock}"
-CLICK_SCREEN_POINT_SCRIPT="${TIMECARD_CLICK_SCREEN_POINT_SCRIPT:-$SCRIPT_DIR/click_screen_point.sh}"
 STATUS="failure"
 REASON="script_error"
 DETAIL=""
 RESULT="{}"
 CONFIRM_RESULT="{}"
+BASELINE_RESULT="{}"
 JS_FILE=""
 CONFIRM_JS_FILE=""
 CALENDAR_JS_FILE=""
@@ -38,6 +38,15 @@ OSASCRIPT_ERROR_FILE=""
 RESULT_WRITTEN=false
 NOTIFY_ENABLED=true
 LOCK_HELD=false
+CALENDAR_POLL_INTERVAL_SECONDS="${TIMECARD_CALENDAR_POLL_INTERVAL_SECONDS:-1}"
+CALENDAR_POLL_ATTEMPTS="${TIMECARD_CALENDAR_POLL_ATTEMPTS:-20}"
+
+if [[ ! "$CALENDAR_POLL_INTERVAL_SECONDS" =~ ^[0-9]+$ ]]; then
+  CALENDAR_POLL_INTERVAL_SECONDS=1
+fi
+if [[ ! "$CALENDAR_POLL_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
+  CALENDAR_POLL_ATTEMPTS=20
+fi
 
 CHROME_DISABLED_EXIT=20
 LOGIN_REQUIRED_EXIT=21
@@ -336,7 +345,6 @@ js_payload='
     event: "'"$EVENT"'",
     clicked: false,
     reason: null,
-    calendarTimes: (document.body.innerText || "").match(/\\b(?:[01]?\\d|2[0-3]):[0-5]\\d\\b/g) || [],
     candidates: []
   };
 
@@ -435,9 +443,23 @@ close_dialog_payload='
 
 calendar_payload='
 (() => {
-  const text = document.body.innerText || "";
-  const times = text.match(/\\b(?:[01]?\\d|2[0-3]):[0-5]\\d\\b/g) || [];
-  return JSON.stringify({ reloaded: true, calendarTimes: times });
+  const timePattern = /\\b(?:[01]?\\d|2[0-3]):[0-5]\\d\\b/g;
+  const visible = (el) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+  };
+  const row = Array.from(document.querySelectorAll(".date.today")).find(visible);
+  const punchPanels = row ? Array.from(row.querySelectorAll(".event-panel.punch")) : [];
+  const punch = punchPanels.find((panel) => panel.classList.contains("clockIn"));
+  const text = punch?.getAttribute("title") || punch?.innerText || "";
+  const times = text.match(timePattern) || [];
+  return JSON.stringify({
+    todayRowReady: Boolean(row),
+    todayPunchReady: punchPanels.length > 0,
+    todayTimes: times,
+    todayRowText: (row?.innerText || "").slice(0, 500)
+  });
 })()
 '
 
@@ -449,13 +471,10 @@ printf '%s' "$js_payload" > "$JS_FILE"
 printf '%s' "$close_dialog_payload" > "$CONFIRM_JS_FILE"
 printf '%s' "$calendar_payload" > "$CALENDAR_JS_FILE"
 
-calendar_reconciled() {
-  local calendar_exit calendar_valid calendar_recorded
+calendar_snapshot() {
+  local reload="$1"
 
-  printf '' >"$OSASCRIPT_ERROR_FILE"
-  set +e
-  CALENDAR_RESULT="$(
-    osascript \
+  osascript \
       -e 'set jsSource to read POSIX file "'"$CALENDAR_JS_FILE"'"' \
       -e 'tell application "Google Chrome"' \
       -e 'repeat with windowIndex from 1 to count of windows' \
@@ -464,7 +483,7 @@ calendar_reconciled() {
       -e 'set t to tab tabIndex of w' \
       -e 'set tabUrl to URL of t' \
       -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
-      -e 'set URL of t to tabUrl' \
+      -e 'if "'"$reload"'" = "true" then set URL of t to tabUrl' \
       -e 'repeat 20 times' \
       -e 'if loading of t is false then exit repeat' \
       -e 'delay 1' \
@@ -474,32 +493,87 @@ calendar_reconciled() {
       -e 'end repeat' \
       -e 'end repeat' \
       -e 'return "{\\"reloaded\\":false,\\"calendarTimes\\":[]}"' \
-      -e 'end tell' \
-      2>"$OSASCRIPT_ERROR_FILE"
-  )"
-  calendar_exit="$?"
-  set -e
+      -e 'end tell'
+}
 
-  [[ "$calendar_exit" -eq 0 ]] || return 1
-  IFS=$'\t' read -r calendar_valid calendar_recorded < <(
-    python3 - "$RESULT" "$CALENDAR_RESULT" <<'PY'
+calendar_reconciled() {
+  local attempt reload calendar_exit calendar_valid calendar_recorded
+
+  for ((attempt = 1; attempt <= CALENDAR_POLL_ATTEMPTS; attempt++)); do
+    reload=false
+    [[ "$attempt" -eq 1 ]] && reload=true
+    printf '' >"$OSASCRIPT_ERROR_FILE"
+    set +e
+    CALENDAR_RESULT="$(calendar_snapshot "$reload" 2>"$OSASCRIPT_ERROR_FILE")"
+    calendar_exit="$?"
+    set -e
+
+    [[ "$calendar_exit" -eq 0 ]] || return 1
+    IFS=$'\t' read -r calendar_valid calendar_recorded < <(
+    python3 - "$BASELINE_RESULT" "$CALENDAR_RESULT" <<'PY'
 import json
 import sys
 
 try:
-    before = json.loads(sys.argv[1]).get("calendarTimes") or []
-    after = json.loads(sys.argv[2]).get("calendarTimes") or []
+    before_payload = json.loads(sys.argv[1])
+    after_payload = json.loads(sys.argv[2])
+    before = before_payload.get("todayTimes") or []
+    after = after_payload.get("todayTimes") or []
 except Exception:
     print("false\tfalse")
     raise SystemExit
 
-before_counts = {value: before.count(value) for value in set(before)}
-after_counts = {value: after.count(value) for value in set(after)}
-recorded = any(after_counts.get(value, 0) > before_counts.get(value, 0) for value in after_counts)
-print(f"true\t{str(recorded).lower()}")
+ready = after_payload.get("todayPunchReady") is True
+recorded = ready and bool(after) and after != before
+print(f"{str(ready).lower()}\t{str(recorded).lower()}")
 PY
-  )
-  [[ "$calendar_valid" == "true" && "$calendar_recorded" == "true" ]]
+    )
+    if [[ "$calendar_valid" == "true" && "$calendar_recorded" == "true" ]]; then
+      return 0
+    fi
+    [[ "$attempt" -eq "$CALENDAR_POLL_ATTEMPTS" ]] || sleep "$CALENDAR_POLL_INTERVAL_SECONDS"
+  done
+
+  return 1
+}
+
+calendar_baseline_ready() {
+  local attempt calendar_exit baseline_valid baseline_ready baseline_times previous_times="" previous_ready=false
+
+  for ((attempt = 1; attempt <= CALENDAR_POLL_ATTEMPTS; attempt++)); do
+    printf '' >"$OSASCRIPT_ERROR_FILE"
+    set +e
+    BASELINE_RESULT="$(calendar_snapshot false 2>"$OSASCRIPT_ERROR_FILE")"
+    calendar_exit="$?"
+    set -e
+    [[ "$calendar_exit" -eq 0 ]] || return 1
+    IFS=$'\t' read -r baseline_valid baseline_ready baseline_times < <(
+      python3 - "$BASELINE_RESULT" <<'PY'
+import json
+import sys
+
+try:
+    payload = json.loads(sys.argv[1])
+    times = payload.get("todayTimes")
+    ready = payload.get("todayPunchReady") is True and isinstance(times, list)
+    print(f"true\t{str(ready).lower()}\t{json.dumps(times if ready else [])}")
+except Exception:
+    print("false\tfalse\t[]")
+PY
+    )
+    if [[ "$baseline_valid" == "true" && "$baseline_ready" == "true" && "$previous_ready" == "true" && "$baseline_times" == "$previous_times" ]]; then
+      return 0
+    fi
+    if [[ "$baseline_valid" == "true" && "$baseline_ready" == "true" ]]; then
+      previous_times="$baseline_times"
+      previous_ready=true
+    else
+      previous_times=""
+      previous_ready=false
+    fi
+    [[ "$attempt" -eq "$CALENDAR_POLL_ATTEMPTS" ]] || sleep "$CALENDAR_POLL_INTERVAL_SECONDS"
+  done
+  return 1
 }
 
 if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
@@ -509,6 +583,14 @@ if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   NOTIFY_ENABLED=false
   write_fallback_result
   exit "$PAUSED_EXIT"
+fi
+
+if ! calendar_baseline_ready; then
+  REASON="calendar_baseline_not_ready"
+  DETAIL="104 今天出勤列尚未穩定載入；未執行打卡或原生備援。"
+  persist_automation_block "$REASON" "$TS"
+  write_result
+  exit "$PAGE_CONTRACT_BROKEN_EXIT"
 fi
 
 set +e
@@ -669,84 +751,8 @@ if calendar_reconciled; then
   exit 0
 fi
 
-click_point="$(
-      python3 - "$RESULT" <<'PY'
-import json
-import sys
-
-try:
-    point = json.loads(sys.argv[1]).get("clickPoint") or {}
-    x = int(point["x"])
-    y = int(point["y"])
-except Exception:
-    raise SystemExit(1)
-
-if x < 0 or y < 0:
-    raise SystemExit(1)
-print(f"{x} {y}")
-PY
-  )" || click_point=""
-
-if [[ -n "$click_point" ]]; then
-      read -r click_x click_y <<<"$click_point"
-      if bash "$CLICK_SCREEN_POINT_SCRIPT" "$click_x" "$click_y"; then
-        sleep 3
-        if calendar_reconciled; then
-          STATUS="success"
-          REASON=""
-          DETAIL="clicked=true calendar_recorded=true trusted_click_fallback=true confirm=${confirm_reason:-not_checked}"
-          write_result
-          printf '%s\n' "$RESULT"
-          printf '%s\n' "$CONFIRM_RESULT"
-          exit 0
-        fi
-        printf '' >"$OSASCRIPT_ERROR_FILE"
-        set +e
-        CONFIRM_RESULT="$(
-          osascript \
-            -e 'set jsSource to read POSIX file "'"$CONFIRM_JS_FILE"'"' \
-            -e 'tell application "Google Chrome"' \
-            -e 'repeat with windowIndex from 1 to count of windows' \
-            -e 'set w to window windowIndex' \
-            -e 'repeat with tabIndex from 1 to count of tabs of w' \
-            -e 'set t to tab tabIndex of w' \
-            -e 'set tabUrl to URL of t' \
-            -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
-            -e 'set active tab index of w to tabIndex' \
-            -e 'set index of w to 1' \
-            -e 'return execute t javascript jsSource' \
-            -e 'end if' \
-            -e 'end repeat' \
-            -e 'end repeat' \
-            -e 'return "{\"closed\":false,\"reason\":\"no_existing_pro_104_tab\"}"' \
-            -e 'end tell' \
-            2>"$OSASCRIPT_ERROR_FILE"
-        )"
-        confirm_exit="$?"
-        set -e
-
-        if [[ "$confirm_exit" -eq 0 ]]; then
-          IFS=$'\t' read -r confirm_valid confirm_closed confirm_reason < <(
-            python3 - "$CONFIRM_RESULT" <<'PY'
-import json
-import sys
-
-try:
-    confirm = json.loads(sys.argv[1])
-except Exception:
-    print("false\tfalse\tinvalid_confirm_json")
-    raise SystemExit
-
-closed = confirm.get("closed") is True
-print(f"true\t{str(closed).lower()}\t{str(confirm.get('reason') or '')}")
-PY
-          )
-        fi
-      fi
-fi
-
 REASON="punch_outcome_unknown"
-DETAIL="104 打卡結果不明：月曆重載後沒有新增時間紀錄；已停止本次事件自動重試，請人工查看 104。"
+DETAIL="104 打卡結果不明：月曆重載後沒有新增今天出勤時間紀錄；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
 persist_punch_outcome_unknown "$TS"
 write_result
 exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
