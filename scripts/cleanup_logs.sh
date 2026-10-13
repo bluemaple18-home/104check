@@ -102,15 +102,39 @@ total_bytes="$(
 printf 'observed_total_bytes=%s\n' "$total_bytes"
 printf 'observed_file_count=%s\n' "$file_count"
 
-if [[ -z "${FILESYSTEM_TOTAL_KB:-}" ]] || [[ -z "${FILESYSTEM_AVAILABLE_KB:-}" ]]; then
-  read -r FILESYSTEM_TOTAL_KB FILESYSTEM_AVAILABLE_KB < <(
-    df -Pk "$ROOT_DIR" | awk 'NR == 2 { print $2, $4 }'
-  )
+capacity_status=0
+capacity_output="$(/usr/bin/python3 - "$ROOT_DIR" "$MIN_FREE_PERCENT" 2>&1 <<'PY'
+import os
+import sys
+from pathlib import Path
+
+# 沿用共用原生感測，只判定目前實際使用的內建卷；量測失敗拒絕啟動。
+try:
+    percent = int(sys.argv[2])
+    if not 10 <= percent <= 100:
+        raise ValueError("min_free_percent_invalid")
+    core = Path(os.environ.get("AI_CORE_DIR", str(Path.home() / "ai-core")))
+    sys.path.insert(0, str(core / "scripts"))
+    from host_capacity_sensor import measure_host_capacity
+
+    row = measure_host_capacity(Path(sys.argv[1]))
+    reserve = max(20 * 1024**3, (row.total_bytes * percent + 99) // 100)
+    print(f"observed_internal_total_bytes={row.total_bytes}")
+    print(f"observed_internal_physical_available_bytes={row.physical_available_bytes}")
+    print(f"observed_internal_admission_available_bytes={row.admission_available_bytes}")
+    print(f"required_internal_available_bytes={reserve}")
+    if row.admission_available_bytes < reserve:
+        print(f"capacity_exceeded volume=internal admission_available_bytes={row.admission_available_bytes} required_bytes={reserve}")
+        sys.exit(2)
+except Exception as error:
+    print(f"capacity_measurement_failed={error}", file=sys.stderr)
+    sys.exit(2)
+PY
+)" || capacity_status=$?
+printf '%s\n' "$capacity_output"
+if [[ "$capacity_status" -ne 0 ]]; then
+  capacity_exceeded=true
 fi
-required_available_kb=$(( (FILESYSTEM_TOTAL_KB * MIN_FREE_PERCENT + 99) / 100 ))
-printf 'observed_filesystem_total_kb=%s\n' "$FILESYSTEM_TOTAL_KB"
-printf 'observed_filesystem_available_kb=%s\n' "$FILESYSTEM_AVAILABLE_KB"
-printf 'required_filesystem_available_kb=%s\n' "$required_available_kb"
 
 if [[ "$total_bytes" -gt "$MAX_TOTAL_BYTES" ]]; then
   printf 'capacity_exceeded total_bytes=%s max_total_bytes=%s\n' "$total_bytes" "$MAX_TOTAL_BYTES"
@@ -119,12 +143,6 @@ fi
 
 if [[ "$file_count" -gt "$MAX_LOG_FILE_COUNT" ]]; then
   printf 'capacity_exceeded file_count=%s max_log_file_count=%s\n' "$file_count" "$MAX_LOG_FILE_COUNT"
-  capacity_exceeded=true
-fi
-
-if [[ "$FILESYSTEM_AVAILABLE_KB" -lt "$required_available_kb" ]]; then
-  printf 'capacity_exceeded filesystem_available_kb=%s required_kb=%s min_free_percent=%s\n' \
-    "$FILESYSTEM_AVAILABLE_KB" "$required_available_kb" "$MIN_FREE_PERCENT"
   capacity_exceeded=true
 fi
 
