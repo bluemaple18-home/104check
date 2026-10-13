@@ -47,4 +47,8 @@ JS
 
 osascript \
   -e 'set jsSource to read POSIX file "'"$JS_FILE"'"' \
-  -e 'tell application "Google Chrome" to execute active tab of front window javascript jsSource'
+  -e 'tell application "Google Chrome"' \
+  -e 'set activeWindow to front window' \
+  -e 'set activeTab to active tab of activeWindow' \
+  -e 'return execute activeTab javascript jsSource' \
+  -e 'end tell'

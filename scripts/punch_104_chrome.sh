@@ -31,6 +31,9 @@ DETAIL=""
 RESULT="{}"
 CONFIRM_RESULT="{}"
 BASELINE_RESULT="{}"
+CALENDAR_RESULT="{}"
+CALENDAR_BASELINE_ERROR=""
+CALENDAR_RECONCILIATION_ERROR=""
 JS_FILE=""
 CONFIRM_JS_FILE=""
 CALENDAR_JS_FILE=""
@@ -57,11 +60,11 @@ PAGE_CONTRACT_BROKEN_EXIT=25
 AUTOMATION_BLOCKED_EXIT=26
 
 write_result() {
-  python3 - "$RESULT_LOG" "$TS" "$EVENT" "$STATUS" "$REASON" "$DETAIL" "$RESULT" "$CONFIRM_RESULT" <<'PY'
+  python3 - "$RESULT_LOG" "$TS" "$EVENT" "$STATUS" "$REASON" "$DETAIL" "$RESULT" "$CONFIRM_RESULT" "$BASELINE_RESULT" "$CALENDAR_RESULT" <<'PY'
 import json
 import sys
 
-path, timestamp, event, status, reason, detail, result_raw, confirm_raw = sys.argv[1:]
+path, timestamp, event, status, reason, detail, result_raw, confirm_raw, baseline_raw, calendar_raw = sys.argv[1:]
 
 try:
     result = json.loads(result_raw)
@@ -96,6 +99,11 @@ record = {
     "result": result,
     "confirm": confirm,
 }
+for key, raw in (("baseline", baseline_raw), ("calendar", calendar_raw)):
+    try:
+        record[key] = json.loads(raw)
+    except Exception:
+        record[key] = {"reason": "invalid_snapshot_json"}
 
 with open(path, "a", encoding="utf-8") as file:
     file.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -424,6 +432,12 @@ close_dialog_payload='
     return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
   };
   const textOf = (el) => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+  // 104 的非同步 POST 尚在處理時，不關閉視窗或重新載入頁面。
+  const pending = Array.from(document.querySelectorAll(".PSC-ClockIn"))
+    .some((el) => visible(el) && textOf(el).includes("打卡中"));
+  if (pending) {
+    return JSON.stringify({ closed: false, pending: true, reason: "punch_request_pending" });
+  }
   const dialogs = Array.from(document.querySelectorAll("[role=dialog], [aria-modal=true], .modal, .dialog, .swal2-container, .ant-modal, .el-dialog"))
     .filter(visible);
   const candidates = Array.from(document.querySelectorAll("button, a, [role=button], .btn, span, div"))
@@ -432,18 +446,19 @@ close_dialog_payload='
   if (!target) {
     return JSON.stringify({
       closed: false,
+      pending: false,
       reason: dialogs.length ? "confirm_action_not_found" : "no_confirmation_needed",
       dialogCount: dialogs.length
     });
   }
   (target.closest("button, a, [role=button], .btn") || target).click();
-  return JSON.stringify({ closed: true, text: textOf(target) });
+  return JSON.stringify({ closed: true, pending: false, text: textOf(target) });
 })()
 '
 
 calendar_payload='
 (() => {
-  const timePattern = /\\b(?:[01]?\\d|2[0-3]):[0-5]\\d\\b/g;
+  const timePattern = /\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g;
   const visible = (el) => {
     const rect = el.getBoundingClientRect();
     const style = getComputedStyle(el);
@@ -451,9 +466,10 @@ calendar_payload='
   };
   const row = Array.from(document.querySelectorAll(".date.today")).find(visible);
   const punchPanels = row ? Array.from(row.querySelectorAll(".event-panel.punch")) : [];
-  const punch = punchPanels.find((panel) => panel.classList.contains("clockIn"));
-  const text = punch?.getAttribute("title") || punch?.innerText || "";
-  const times = text.match(timePattern) || [];
+  const times = [...new Set(punchPanels.flatMap((panel) => {
+    const text = panel.getAttribute("title") || panel.innerText || "";
+    return text.match(timePattern) || [];
+  }))];
   return JSON.stringify({
     todayRowReady: Boolean(row),
     todayPunchReady: punchPanels.length > 0,
@@ -492,12 +508,14 @@ calendar_snapshot() {
       -e 'end if' \
       -e 'end repeat' \
       -e 'end repeat' \
-      -e 'return "{\\"reloaded\\":false,\\"calendarTimes\\":[]}"' \
+      -e 'return "{\"reloaded\":false,\"calendarTimes\":[]}"' \
       -e 'end tell'
 }
 
 calendar_reconciled() {
-  local attempt reload calendar_exit calendar_valid calendar_recorded
+  local attempt reload calendar_exit calendar_valid calendar_recorded calendar_stderr
+
+  CALENDAR_RECONCILIATION_ERROR=""
 
   for ((attempt = 1; attempt <= CALENDAR_POLL_ATTEMPTS; attempt++)); do
     reload=false
@@ -508,7 +526,11 @@ calendar_reconciled() {
     calendar_exit="$?"
     set -e
 
-    [[ "$calendar_exit" -eq 0 ]] || return 1
+    if [[ "$calendar_exit" -ne 0 ]]; then
+      calendar_stderr="$(tail -c 2000 "$OSASCRIPT_ERROR_FILE")"
+      CALENDAR_RECONCILIATION_ERROR="exit code=$calendar_exit${calendar_stderr:+; stderr=$calendar_stderr}"
+      return 1
+    fi
     IFS=$'\t' read -r calendar_valid calendar_recorded < <(
     python3 - "$BASELINE_RESULT" "$CALENDAR_RESULT" <<'PY'
 import json
@@ -538,7 +560,7 @@ PY
 }
 
 calendar_baseline_ready() {
-  local attempt calendar_exit baseline_valid baseline_ready baseline_times previous_times="" previous_ready=false
+  local attempt calendar_exit baseline_valid baseline_ready baseline_times calendar_stderr previous_times="" previous_ready=false
 
   for ((attempt = 1; attempt <= CALENDAR_POLL_ATTEMPTS; attempt++)); do
     printf '' >"$OSASCRIPT_ERROR_FILE"
@@ -546,7 +568,11 @@ calendar_baseline_ready() {
     BASELINE_RESULT="$(calendar_snapshot false 2>"$OSASCRIPT_ERROR_FILE")"
     calendar_exit="$?"
     set -e
-    [[ "$calendar_exit" -eq 0 ]] || return 1
+    if [[ "$calendar_exit" -ne 0 ]]; then
+      calendar_stderr="$(tail -c 2000 "$OSASCRIPT_ERROR_FILE")"
+      CALENDAR_BASELINE_ERROR="exit code=$calendar_exit${calendar_stderr:+; stderr=$calendar_stderr}"
+      return 1
+    fi
     IFS=$'\t' read -r baseline_valid baseline_ready baseline_times < <(
       python3 - "$BASELINE_RESULT" <<'PY'
 import json
@@ -555,7 +581,13 @@ import sys
 try:
     payload = json.loads(sys.argv[1])
     times = payload.get("todayTimes")
-    ready = payload.get("todayPunchReady") is True and isinstance(times, list)
+    punch_ready = payload.get("todayPunchReady")
+    ready = (
+        payload.get("todayRowReady") is True
+        and isinstance(punch_ready, bool)
+        and isinstance(times, list)
+        and (punch_ready or not times)
+    )
     print(f"true\t{str(ready).lower()}\t{json.dumps(times if ready else [])}")
 except Exception:
     print("false\tfalse\t[]")
@@ -586,8 +618,15 @@ if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
 fi
 
 if ! calendar_baseline_ready; then
-  REASON="calendar_baseline_not_ready"
-  DETAIL="104 今天出勤列尚未穩定載入；未執行打卡或原生備援。"
+  if [[ -n "$CALENDAR_BASELINE_ERROR" ]]; then
+    REASON="calendar_probe_error"
+    DETAIL="104 今天出勤列探針執行失敗；未執行打卡或原生備援。錯誤：$CALENDAR_BASELINE_ERROR"
+  else
+    REASON="calendar_baseline_not_ready"
+    DETAIL="104 今天出勤列尚未穩定載入；未執行打卡或原生備援。"
+    # 保留最後一筆唯讀頁面快照，供定位 DOM 變更或載入異常。
+    RESULT="${BASELINE_RESULT:-{}}"
+  fi
   persist_automation_block "$REASON" "$TS"
   write_result
   exit "$PAGE_CONTRACT_BROKEN_EXIT"
@@ -691,6 +730,9 @@ fi
 
 sleep 3
 
+confirm_phase="pending"
+confirm_error=""
+for ((confirm_attempt = 1; confirm_attempt <= CALENDAR_POLL_ATTEMPTS; confirm_attempt++)); do
 printf '' >"$OSASCRIPT_ERROR_FILE"
 set +e
 CONFIRM_RESULT="$(
@@ -719,6 +761,36 @@ set -e
 if [[ "$confirm_exit" -ne 0 ]]; then
   confirm_error="$(tail -c 2000 "$OSASCRIPT_ERROR_FILE")"
   CONFIRM_RESULT="{\"closed\":false,\"reason\":\"confirm_unavailable\"}"
+  confirm_phase="probe_error"
+  break
+fi
+
+confirm_phase="$(python3 - "$CONFIRM_RESULT" <<'PY'
+import json
+import sys
+
+try:
+    value = json.loads(sys.argv[1])
+    if value.get("pending") is True:
+        print("pending")
+    elif value.get("closed") is True or value.get("reason") == "no_confirmation_needed":
+        print("ready")
+    else:
+        print("unavailable")
+except Exception:
+    print("invalid_result")
+PY
+)"
+[[ "$confirm_phase" == "pending" ]] || break
+[[ "$confirm_attempt" -eq "$CALENDAR_POLL_ATTEMPTS" ]] || sleep "$CALENDAR_POLL_INTERVAL_SECONDS"
+done
+
+if [[ "$confirm_phase" != "ready" ]]; then
+  REASON="punch_outcome_unknown"
+  DETAIL="104 打卡結果不明：請求仍在處理或無法確認回應（$confirm_phase${confirm_error:+; $confirm_error}）；未重新載入、未執行第二次點擊。"
+  persist_punch_outcome_unknown "$TS"
+  write_result
+  exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
 fi
 
 IFS=$'\t' read -r confirm_valid confirm_closed confirm_reason < <(
@@ -744,7 +816,7 @@ fi
 if calendar_reconciled; then
   STATUS="success"
   REASON=""
-  DETAIL="clicked=true calendar_recorded=true confirm=${confirm_reason:-not_checked}"
+  DETAIL="clicked=true calendar_recorded=true confirm=${confirm_reason:-closed}"
   write_result
   printf '%s\n' "$RESULT"
   printf '%s\n' "$CONFIRM_RESULT"
@@ -752,7 +824,11 @@ if calendar_reconciled; then
 fi
 
 REASON="punch_outcome_unknown"
-DETAIL="104 打卡結果不明：月曆重載後沒有新增今天出勤時間紀錄；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
+if [[ -n "$CALENDAR_RECONCILIATION_ERROR" ]]; then
+  DETAIL="104 打卡結果不明：點擊後月曆探針執行失敗（${CALENDAR_RECONCILIATION_ERROR}）；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
+else
+  DETAIL="104 打卡結果不明：月曆重載後沒有新增今天出勤時間紀錄；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
+fi
 persist_punch_outcome_unknown "$TS"
 write_result
 exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"

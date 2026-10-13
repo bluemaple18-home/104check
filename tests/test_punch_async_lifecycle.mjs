@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { runInNewContext } from "node:vm";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const source = process.env.TIMECARD_TEST_SOURCE || join(root, "scripts", "punch_104_chrome.sh");
+
+test("正式月曆探針讀取分開的上班與下班面板", () => {
+  const panels = ["09:25", "18:03"].map((time) => ({ getAttribute: () => time, innerText: time }));
+  const row = {
+    innerText: "今天 09:25 18:03",
+    getBoundingClientRect: () => ({ width: 100, height: 100 }),
+    querySelectorAll: () => panels,
+  };
+  const payload = readFileSync(source, "utf8").split("calendar_payload='", 2)[1]?.split("\n'\n\nJS_FILE=", 1)[0];
+  assert.ok(payload);
+  const result = JSON.parse(runInNewContext(payload, {
+    document: { querySelectorAll: () => [row] },
+    getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+  }));
+  assert.deepEqual(result.todayTimes, ["09:25", "18:03"]);
+});
+
+// 執行正式 shell 與其中的 JS；僅以隔離 DOM／虛擬時間取代 Chrome 和 sleep。
+const driver = String.raw`
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+const statePath = process.env.FAKE_BROWSER_STATE;
+const s = JSON.parse(fs.readFileSync(statePath, "utf8"));
+const argv = process.argv.slice(2).join("\n");
+const save = () => fs.writeFileSync(statePath, JSON.stringify(s));
+if (path.basename(process.argv[1]) === "sleep") {
+  s.elapsed += Number(process.argv[2]);
+  save();
+  process.exit(0);
+}
+const jsPath = argv.match(/read POSIX file "([^"]+)"/)?.[1];
+if (!jsPath) throw new Error("非預期的 AppleScript 呼叫");
+const script = fs.readFileSync(jsPath, "utf8");
+const kind = jsPath.includes("calendar") ? "calendar" : jsPath.includes("confirm") ? "confirm" : "punch";
+const busy = () => s.clicks > 0 && s.elapsed < s.latency && !s.aborted;
+const done = () => s.clicks > 0 && s.elapsed >= s.latency && !s.aborted;
+if (kind === "calendar" && argv.includes('if "true" = "true" then')) {
+  if (s.clicks) {
+    s.reloadsAfterClick++;
+    if (busy()) { s.pendingReloads++; s.aborted = true; }
+  } else s.reloadsBeforeClick++;
+}
+if (kind === "confirm" && s.probeError) {
+  save();
+  process.stderr.write("確認探針失去連線\n");
+  process.exit(1);
+}
+const rect = () => ({width:100,height:30,x:0,y:0,left:0,top:0});
+const makeElement = (text) => ({
+  innerText:text,textContent:text,className:"btn",tagName:"SPAN",
+  getBoundingClientRect:rect, getAttribute:()=>text,
+  scrollIntoView(){}, closest(){return this;},
+});
+const punch = makeElement("打卡");
+punch.click = () => {s.clicks++; s.elapsed=0;};
+const confirm = makeElement("確定");
+confirm.click = () => {s.confirmClicks++; s.confirmed=true;};
+const widget = makeElement(busy() ? "打卡中..." : "打卡");
+const panelTimes = done() && !s.reject ? ["09:25","09:32"] : ["09:25"];
+const row = makeElement("13 " + panelTimes.join(" "));
+row.querySelectorAll = () => panelTimes.map(makeElement);
+const dialog = makeElement("打卡成功！確定");
+dialog.querySelectorAll = () => [confirm];
+const hasConfirm = done() && s.hasDialog && !s.confirmed;
+const document = {
+  title:"隔離 104 fixture",
+  body:{innerText:"隔離 104 fixture"},
+  querySelectorAll(selector) {
+    if (selector.includes(".date.today")) return [row];
+    if (selector.includes(".PSC-ClockIn")) return [widget];
+    if (selector.includes("dialog") || selector.includes(".modal")) return hasConfirm ? [dialog] : [];
+    return kind === "punch" ? [punch] : hasConfirm ? [confirm] : [];
+  }
+};
+const getComputedStyle = () => ({display:"block",visibility:"visible"});
+const window = {getComputedStyle,outerWidth:1200,innerWidth:1200,outerHeight:900,innerHeight:800,screenX:0,screenY:0};
+const location = {hostname:"pro.104.com.tw",pathname:"/psc2",href:"https://pro.104.com.tw/psc2"};
+const output = vm.runInNewContext(script,{document,window,location,getComputedStyle});
+save();
+process.stdout.write(String(output)+"\n");
+`;
+
+function runCase(options = {}) {
+  const temp = mkdtempSync(join(tmpdir(), "104-async-test-"));
+  try {
+    for (const dir of ["scripts", "config", "bin"]) mkdirSync(join(temp, dir));
+    copyFileSync(source, join(temp, "scripts", "punch_104_chrome.sh"));
+    copyFileSync(join(root, "scripts", "is_skip_date.sh"), join(temp, "scripts", "is_skip_date.sh"));
+    for (const name of ["prepare_chrome_for_timecard.sh", "report_timecard_status.sh"]) {
+      writeFileSync(join(temp, "scripts", name), "#!/bin/bash\nexit 0\n");
+    }
+    writeFileSync(join(temp, "config", "skip_dates.txt"), "");
+    const statePath = join(temp, "browser.json");
+    writeFileSync(statePath, JSON.stringify({
+      elapsed:0, clicks:0, aborted:false, pendingReloads:0,
+      reloadsBeforeClick:0,reloadsAfterClick:0, confirmClicks:0,
+      confirmed:false, latency:5, hasDialog:true, ...options,
+    }));
+    for (const name of ["osascript", "sleep"]) {
+      writeFileSync(join(temp, "bin", name), "#!"+process.execPath+"\n"+driver, {mode:0o700});
+    }
+    const env = {...process.env, PATH:join(temp,"bin")+":/usr/bin:/bin",
+      FAKE_BROWSER_STATE:statePath, TIMECARD_EVENT:"arrive",TODAY:"2026-10-13",
+      TIMECARD_CALENDAR_POLL_ATTEMPTS:"20",TIMECARD_CALENDAR_POLL_INTERVAL_SECONDS:"1"};
+    delete env.TIMECARD_STATE_PATH;
+    delete env.TIMECARD_LOG_DIR;
+    const proc = spawnSync("/bin/bash", [join(temp, "scripts", "punch_104_chrome.sh")],
+      {env,encoding:"utf8",timeout:30000,maxBuffer:1024*1024});
+    assert.ifError(proc.error);
+    const browser = JSON.parse(readFileSync(statePath,"utf8"));
+    const record = JSON.parse(readFileSync(join(temp,"logs","104_punch.jsonl"),"utf8").trim().split("\n").at(-1));
+    return {exit:proc.status,browser,record,stderr:proc.stderr};
+  } finally { rmSync(temp,{recursive:true,force:true}); }
+}
+
+test("5 秒非同步請求先完成再 reload，確認與打卡都僅一次", () => {
+  const r=runCase();
+  assert.equal(r.exit,0,JSON.stringify(r));
+  assert.equal(r.browser.pendingReloads,0);
+  assert.equal(r.browser.clicks,1);
+  assert.equal(r.browser.confirmClicks,1);
+  assert.equal(r.record.verification,"calendar_recorded");
+});
+test("沒有確認視窗的慢回應也要等請求完成再回讀", () => {
+  const r=runCase({hasDialog:false});
+  assert.equal(r.exit,0,JSON.stringify(r));
+  assert.equal(r.browser.pendingReloads,0);
+  assert.equal(r.browser.clicks,1);
+  assert.equal(r.browser.confirmClicks,0);
+});
+test("請求一直處理中即停止；不 reload 中斷、不第二次打卡", () => {
+  const r=runCase({latency:1000});
+  assert.equal(r.exit,24,JSON.stringify(r));
+  assert.equal(r.browser.reloadsAfterClick,0);
+  assert.equal(r.browser.clicks,1);
+  assert.equal(r.record.reason,"punch_outcome_unknown");
+});
+test("確認探針失去連線時停止，不貿然重新載入", () => {
+  const r=runCase({probeError:true});
+  assert.equal(r.exit,24,JSON.stringify(r));
+  assert.equal(r.browser.reloadsAfterClick,0);
+  assert.equal(r.browser.clicks,1);
+});
+test("伺服器沒有新增時間時仍失敗，不因確認關閉就判成功", () => {
+  const r=runCase({reject:true});
+  assert.equal(r.exit,24,JSON.stringify(r));
+  assert.equal(r.browser.clicks,1);
+  assert.equal(r.record.verification,"not_verified");
+});

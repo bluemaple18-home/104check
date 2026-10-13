@@ -30,6 +30,12 @@ cat >"$PROJECT_DIR/config/skip_dates.txt" <<'EOF'
 # YYYY-MM-DD reason
 EOF
 
+cat >"$BIN_DIR/sleep" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+chmod +x "$BIN_DIR/sleep"
+
 cat >"$BIN_DIR/osascript" <<'SH'
 #!/usr/bin/env bash
 if [[ "$*" == *timecard_104_calendar* ]]; then
@@ -40,9 +46,33 @@ if [[ "$*" == *timecard_104_calendar* ]]; then
   count=$((count + 1))
   printf '%s\n' "$count" >"$calendar_counter"
   case "${FAKE_OSASCRIPT_MODE:-}" in
+    baseline_calendar_probe_error_stderr)
+      printf '%s\n' 'calendar probe AppleScript failed' >&2
+      exit 1
+      ;;
+    baseline_calendar_probe_error_no_stderr)
+      exit 1
+      ;;
+    post_calendar_probe_error_stderr)
+      click_count=0
+      [[ -s "$count_file" ]] && click_count="$(cat "$count_file")"
+      if [[ "$click_count" -ge 1 ]]; then
+        printf '%s\n' 'post-click calendar probe AppleScript failed' >&2
+        exit 1
+      fi
+      printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      ;;
+    post_calendar_probe_error_no_stderr)
+      click_count=0
+      [[ -s "$count_file" ]] && click_count="$(cat "$count_file")"
+      if [[ "$click_count" -ge 1 ]]; then
+        exit 1
+      fi
+      printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      ;;
     baseline_delayed_old)
       if [[ "$count" -le 20 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":false,"todayPunchReady":false,"todayTimes":[]}'
       else
         printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
       fi
@@ -68,6 +98,15 @@ if [[ "$*" == *timecard_104_calendar* ]]; then
         printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[]}'
       else
         printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
+      fi
+      ;;
+    empty_today_row_without_punch_then_recorded)
+      click_count=0
+      [[ -s "$count_file" ]] && click_count="$(cat "$count_file")"
+      if [[ "$click_count" -ge 1 ]]; then
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
+      else
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
       fi
       ;;
     delayed_empty_today_then_recorded)
@@ -134,7 +173,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":false,"reason":"button_not_found","candidates":[]}'
     exit 0
     ;;
-  success)
+  success|post_calendar_probe_error_stderr|post_calendar_probe_error_no_stderr)
     count_file="${OSASCRIPT_COUNTER_FILE:?}"
     count=0
     [[ -f "$count_file" ]] && count="$(cat "$count_file")"
@@ -225,6 +264,19 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     exit 0
     ;;
   empty_today_then_recorded)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -f "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+    else
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    fi
+    exit 0
+    ;;
+  empty_today_row_without_punch_then_recorded)
     count_file="${OSASCRIPT_COUNTER_FILE:?}"
     count=0
     [[ -f "$count_file" ]] && count="$(cat "$count_file")"
@@ -569,9 +621,11 @@ run_timeout_no_second_click_case() {
   local counter_file="$TMP_DIR/osascript-trusted-fallback-count.txt"
   local click_capture="$TMP_DIR/trusted-click.txt"
   local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  local state_path="$PROJECT_DIR/logs/presence_state.json"
   : >"$report_capture"
   : >"$counter_file"
   : >"$click_capture"
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
 
   set +e
   PATH="$BIN_DIR:/usr/bin:/bin" \
@@ -695,6 +749,32 @@ run_empty_today_baseline_case() {
   assert_last_log_field "$result_log" verification calendar_recorded
 }
 
+run_empty_today_row_without_punch_baseline_case() {
+  local report_capture="$TMP_DIR/report-empty-today-row-without-punch.txt"
+  local counter_file="$TMP_DIR/osascript-empty-today-row-without-punch-count.txt"
+  local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  local state_path="$PROJECT_DIR/logs/presence_state.json"
+  : >"$report_capture"
+  : >"$counter_file"
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false,"punchOutcomeUnknownArrive":false}' >"$state_path"
+
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=empty_today_row_without_punch_then_recorded \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$state_path" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:38Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
+
+  [[ "$(cat "$counter_file")" -eq 2 ]]
+  assert_last_log_field "$result_log" status success
+  assert_last_log_field "$result_log" verification calendar_recorded
+}
+
 run_delayed_empty_today_baseline_case() {
   local report_capture="$TMP_DIR/report-delayed-empty-today.txt"
   local counter_file="$TMP_DIR/osascript-delayed-empty-today-count.txt"
@@ -765,6 +845,94 @@ run_baseline_delay_fail_closed_case() {
   [[ "$exit_code" -eq 25 ]]
   [[ ! -s "$action_capture" ]]
   assert_json_field "$state_path" automationBlockedReason calendar_baseline_not_ready
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
+}
+
+run_baseline_calendar_probe_error_case() {
+  local mode="$1"
+  local expected_detail="$2"
+  local report_capture="$TMP_DIR/report-$mode.txt"
+  local counter_file="$TMP_DIR/osascript-$mode-count.txt"
+  local action_capture="$TMP_DIR/$mode-action.txt"
+  local state_path="$PROJECT_DIR/logs/presence_state.json"
+  : >"$report_capture"
+  : >"$counter_file"
+  : >"$action_capture"
+
+  set +e
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE="$mode" \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    ACTION_CAPTURE="$action_capture" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$state_path" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:42Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null 2>&1
+  local exit_code="$?"
+  set -e
+
+  [[ "$exit_code" -eq 25 ]]
+  [[ ! -s "$action_capture" ]]
+  assert_json_field "$state_path" automationBlockedReason calendar_probe_error
+  python3 - "$PROJECT_DIR/logs/104_punch.jsonl" "$expected_detail" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    record = json.loads([line for line in handle if line.strip()][-1])
+if sys.argv[2] not in record.get("detail", ""):
+    raise SystemExit(f"missing baseline probe error detail: {record}")
+PY
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
+}
+
+run_post_calendar_probe_error_case() {
+  local mode="$1"
+  local expected_detail="$2"
+  local report_capture="$TMP_DIR/report-$mode.txt"
+  local counter_file="$TMP_DIR/osascript-$mode-count.txt"
+  local click_capture="$TMP_DIR/$mode-click.txt"
+  local result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  local state_path="$PROJECT_DIR/logs/presence_state.json"
+  : >"$report_capture"
+  : >"$counter_file"
+  : >"$click_capture"
+
+  set +e
+  PATH="$BIN_DIR:/usr/bin:/bin" \
+    HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE="$mode" \
+    OSASCRIPT_COUNTER_FILE="$counter_file" \
+    CLICK_CAPTURE="$click_capture" \
+    REPORT_CAPTURE="$report_capture" \
+    TIMECARD_CLICK_SCREEN_POINT_SCRIPT="$TMP_DIR/click_screen_point.sh" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" \
+    TIMECARD_STATE_PATH="$state_path" \
+    TIMECARD_EVENT=arrive \
+    TIMECARD_TIMESTAMP=2026-07-13T01:55:43Z \
+    TODAY=2026-07-13 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null 2>&1
+  local exit_code="$?"
+  set -e
+
+  [[ "$exit_code" -eq 24 ]]
+  [[ ! -s "$click_capture" ]]
+  [[ "$(cat "$counter_file")" -eq 2 ]]
+  assert_json_field "$state_path" punchOutcomeUnknownArrive true
+  python3 - "$result_log" "$expected_detail" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    record = json.loads([line for line in handle if line.strip()][-1])
+detail = record.get("detail", "")
+if record.get("reason") != "punch_outcome_unknown" or sys.argv[2] not in detail or "未執行第二次點擊" not in detail:
+    raise SystemExit(f"missing post-click probe error detail: {record}")
+PY
   printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
 }
 
@@ -869,6 +1037,32 @@ run_existing_block_case() {
   [[ ! -s "$report_capture" ]]
 }
 
+run_calendar_applescript_syntax_case() {
+  python3 - "$PROJECT_DIR/scripts/punch_104_chrome.sh" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+calendar = source.split("calendar_snapshot() {", 1)[1].split("\n}", 1)[0]
+line = next(line for line in calendar.splitlines() if "-e " in line and "reloaded" in line)
+script = line.split("-e '", 1)[1].rsplit("'", 1)[0]
+result = subprocess.run(
+    ["/usr/bin/osascript", "-e", script],
+    capture_output=True,
+    text=True,
+    check=False,
+)
+if result.returncode != 0:
+    raise SystemExit(f"月曆探針的 AppleScript 語法錯誤：{result.stderr.strip()}")
+if json.loads(result.stdout) != {"reloaded": False, "calendarTimes": []}:
+    raise SystemExit(f"月曆探針返回值異常：{result.stdout.strip()}")
+PY
+}
+
+
+run_calendar_applescript_syntax_case
 run_pause_case
 run_lock_case
 run_click_target_contract_case
@@ -878,9 +1072,14 @@ run_calendar_reconciliation_case
 run_delayed_calendar_reconciliation_case
 run_calendar_replacement_case
 run_empty_today_baseline_case
+run_empty_today_row_without_punch_baseline_case
 run_delayed_empty_today_baseline_case
 run_late_post_click_reconciliation_case
 run_baseline_delay_fail_closed_case
+run_baseline_calendar_probe_error_case baseline_calendar_probe_error_stderr 'calendar probe AppleScript failed'
+run_baseline_calendar_probe_error_case baseline_calendar_probe_error_no_stderr 'exit code=1'
+run_post_calendar_probe_error_case post_calendar_probe_error_stderr 'post-click calendar probe AppleScript failed'
+run_post_calendar_probe_error_case post_calendar_probe_error_no_stderr 'exit code=1'
 run_event_isolation_case
 run_existing_block_case
 
