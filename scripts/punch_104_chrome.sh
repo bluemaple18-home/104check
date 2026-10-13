@@ -413,6 +413,7 @@ js_payload='
     x: Math.round(window.screenX + horizontalChrome + clickableRect.left + clickableRect.width / 2),
     y: Math.round(window.screenY + verticalChrome + clickableRect.top + clickableRect.height / 2)
   };
+  result.clickedAt = new Date().toISOString();
   clickable.click();
 
   result.clicked = true;
@@ -486,11 +487,42 @@ calendar_payload='
       return match && text.includes("本日無打卡資料") && !text.match(timePattern)
         ? [match.slice(1).join("-")] : [];
     });
+  // 月曆只有分鐘摘要；驗證只使用同一可見當日明細的完整秒級歷程。
+  const views = Array.from(document.querySelectorAll(".dailyView")).filter(visible);
+  let history = null;
+  if (views.length === 1) {
+    const view = views[0];
+    const date = view.querySelector(".viewDate");
+    const section = view.querySelector(".clockInSection");
+    const match = date && visible(date) && (date.innerText || "").trim().match(/^(\d{4})\.(\d{2})\.(\d{2})(?:\s|$)/);
+    if (match && section && visible(section)) {
+      const day = match.slice(1).join("-");
+      const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
+      const items = Array.from(section.querySelectorAll(".timeList .timeItem"));
+      const times = items.map((item) => {
+        const time = item.querySelector(".time");
+        return visible(item) && time && visible(time) ? (time.innerText || "").trim() : "";
+      });
+      const clockIn = section.querySelector(".clockIn .time");
+      const clockOut = section.querySelector(".clockOut .time");
+      const arrive = clockIn && visible(clockIn) ? (clockIn.innerText || "").trim() : null;
+      const leave = clockOut && visible(clockOut) ? (clockOut.innerText || "").trim() : null;
+      const empty = emptyDayDates.includes(day) && !items.length;
+      const slotsValid = [arrive, leave].every((time) => time === "未打卡" || timePattern.test(time));
+      if ((empty && [arrive, leave].every((time) => time === null || time === "未打卡")) ||
+          (!emptyDayDates.includes(day) && times.length && times.every((time) => timePattern.test(time)) && slotsValid &&
+           [arrive, leave].every((time) => time === "未打卡" || times.includes(time)))) {
+        history = { date: day, times, arrive: arrive === "未打卡" ? null : arrive, leave: leave === "未打卡" ? null : leave };
+      }
+    }
+  }
   return JSON.stringify({
     todayRowReady: Boolean(row),
     todayPunchReady: punchPanels.length > 0,
     todayTimes: times,
     emptyDayDates,
+    history,
+    observedAt: new Date().toISOString(),
     todayRowText: (row?.innerText || "").slice(0, 500)
   });
 })()
@@ -550,22 +582,47 @@ calendar_reconciled() {
       return 1
     fi
     IFS=$'\t' read -r calendar_valid calendar_recorded < <(
-    python3 - "$BASELINE_RESULT" "$CALENDAR_RESULT" <<'PY'
+    python3 - "$BASELINE_RESULT" "$CALENDAR_RESULT" "$RESULT" "$EVENT" "$TODAY" <<'PY'
+from collections import Counter
+from datetime import datetime
 import json
 import sys
+from zoneinfo import ZoneInfo
 
 try:
     before_payload = json.loads(sys.argv[1])
     after_payload = json.loads(sys.argv[2])
-    before = before_payload.get("todayTimes") or []
-    after = after_payload.get("todayTimes") or []
+    before = before_payload["history"]
+    after = after_payload["history"]
+    event, today = sys.argv[4:6]
+    if event not in ("arrive", "leave", "manual") or not before["date"] == after["date"] == today:
+        raise ValueError("事件或日期無法確認")
+    old, new = Counter(before["times"]), Counter(after["times"])
+    added = list((new - old).elements())
+    if old - new or len(added) != 1 or added[0] in old:
+        raise ValueError("歷程未保留或非單一新增")
+    if event == "manual":
+        matched = [key for key in ("arrive", "leave") if after[key] == added[0] and before[key] != after[key]]
+        if len(matched) != 1:
+            raise ValueError("手動事件無法唯一對應到上下班欄位")
+        event = matched[0]
+    other = "leave" if event == "arrive" else "arrive"
+    if after[event] != added[0] or before[event] == after[event] or before[other] != after[other]:
+        raise ValueError("新增紀錄與事件欄位不一致")
+    # 不以事件起始 TS 代替點擊；以 104 紀錄提供的秒精度比較，不額外放寬時間窗。
+    clicked = datetime.fromisoformat(json.loads(sys.argv[3])["clickedAt"].replace("Z", "+00:00"))
+    observed = datetime.fromisoformat(after_payload["observedAt"].replace("Z", "+00:00"))
+    zone = ZoneInfo("Asia/Taipei")
+    recorded = datetime.strptime(today + "T" + added[0], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=zone)
+    if clicked.utcoffset() is None or observed.utcoffset() is None:
+        raise ValueError("缺少時區")
+    if observed < clicked or not clicked.astimezone(zone).date() == observed.astimezone(zone).date() == recorded.date() or not clicked.replace(microsecond=0) <= recorded <= observed:
+        raise ValueError("紀錄不在本次當日點擊視窗")
 except Exception:
     print("false\tfalse")
     raise SystemExit
 
-ready = after_payload.get("todayPunchReady") is True
-recorded = ready and bool(after) and after != before
-print(f"{str(ready).lower()}\t{str(recorded).lower()}")
+print("true\ttrue")
 PY
     )
     if [[ "$calendar_valid" == "true" && "$calendar_recorded" == "true" ]]; then
@@ -598,17 +655,9 @@ import sys
 
 try:
     payload = json.loads(sys.argv[1])
-    times = payload.get("todayTimes")
-    punch_ready = payload.get("todayPunchReady")
-    empty_dates = payload.get("emptyDayDates")
-    empty_proven = isinstance(empty_dates, list) and sys.argv[2] in empty_dates
-    ready = (
-        payload.get("todayRowReady") is True
-        and isinstance(punch_ready, bool)
-        and isinstance(times, list)
-        and ((punch_ready and bool(times)) or (not times and empty_proven))
-    )
-    print(f"true\t{str(ready).lower()}\t{json.dumps(times if ready else [])}")
+    history = payload.get("history")
+    ready = isinstance(history, dict) and history.get("date") == sys.argv[2] and isinstance(history.get("times"), list)
+    print(f"true\t{str(ready).lower()}\t{json.dumps(history if ready else None, sort_keys=True)}")
 except Exception:
     print("false\tfalse\t[]")
 PY
@@ -643,7 +692,7 @@ if ! calendar_baseline_ready; then
     DETAIL="104 今天出勤列探針執行失敗；未執行打卡或原生備援。錯誤：$CALENDAR_BASELINE_ERROR"
   else
     REASON="calendar_baseline_not_ready"
-    DETAIL="104 今天出勤列尚未穩定載入，或缺乏可見今日明細的「本日無打卡資料」證據；未執行打卡或原生備援。"
+    DETAIL="104 今日完整歷程尚未穩定載入，或缺乏可見今日明細的「本日無打卡資料」證據；未執行打卡或原生備援。"
     # 保留最後一筆唯讀頁面快照，供定位 DOM 變更或載入異常。
     RESULT="${BASELINE_RESULT:-{}}"
   fi
@@ -828,7 +877,7 @@ REASON="punch_outcome_unknown"
 if [[ -n "$CALENDAR_RECONCILIATION_ERROR" ]]; then
   DETAIL="104 打卡結果不明：點擊後月曆探針執行失敗（${CALENDAR_RECONCILIATION_ERROR}）；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
 else
-  DETAIL="104 打卡結果不明：月曆回查沒有新增今天出勤時間紀錄；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
+  DETAIL="104 打卡結果不明：當日完整歷程無法證明保留舊紀錄並新增一筆符合本次事件與點擊時間的紀錄；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
 fi
 persist_punch_outcome_unknown "$TS"
 write_result

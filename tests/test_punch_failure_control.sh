@@ -57,89 +57,89 @@ if [[ "$*" == *timecard_104_calendar* ]]; then
         fi
         exit 1
       fi
-      printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"],"history":{"date":"2026-07-13","times":["09:25:00"],"arrive":"09:25:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       ;;
     baseline_delayed_old)
       if [[ "$count" -le 20 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[],"history":null,"observedAt":"2026-07-13T01:27:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"],"history":{"date":"2026-07-13","times":["09:27:00"],"arrive":"09:27:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       fi
       ;;
     calendar_delayed)
       if [[ "$count" -le 2 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"],"history":{"date":"2026-07-13","times":["09:25:00"],"arrive":"09:25:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       elif [[ "$count" -eq 3 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[],"history":null,"observedAt":"2026-07-13T01:27:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","09:27"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","09:27"],"history":{"date":"2026-07-13","times":["09:25:00","09:27:00"],"arrive":"09:27:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       fi
       ;;
     calendar_replacement)
       if [[ "$count" -le 2 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","13:39"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","13:39"],"history":{"date":"2026-07-13","times":["09:25:00","13:39:00"],"arrive":"13:39:00","leave":null},"observedAt":"2026-07-13T10:02:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:02"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:02"],"history":{"date":"2026-07-13","times":["09:25:00","18:02:00"],"arrive":"18:02:00","leave":null},"observedAt":"2026-07-13T10:02:01Z"}'
       fi
       ;;
     empty_today_then_recorded)
       if [[ "$count" -le 2 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[],"emptyDayDates":["2026-07-13"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[],"emptyDayDates":["2026-07-13"],"history":{"date":"2026-07-13","times":[],"arrive":null,"leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"],"history":{"date":"2026-07-13","times":["09:27:00"],"arrive":"09:27:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       fi
       ;;
     empty_today_row_without_punch_then_recorded)
       click_count=0
       [[ -s "$count_file" ]] && click_count="$(cat "$count_file")"
       if [[ "$click_count" -ge 1 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"],"history":{"date":"2026-07-13","times":["09:27:00"],"arrive":"09:27:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[],"emptyDayDates":["2026-07-13"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[],"emptyDayDates":["2026-07-13"],"history":{"date":"2026-07-13","times":[],"arrive":null,"leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       fi
       ;;
     delayed_empty_today_then_recorded)
       if [[ "$count" -eq 1 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[],"history":null,"observedAt":"2026-07-13T01:27:01Z"}'
       elif [[ "$count" -le 3 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[],"emptyDayDates":["2026-07-13"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[],"emptyDayDates":["2026-07-13"],"history":{"date":"2026-07-13","times":[],"arrive":null,"leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"],"history":{"date":"2026-07-13","times":["09:27:00"],"arrive":"09:27:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       fi
       ;;
     late_post_click_recorded)
       if [[ "$count" -le 2 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"],"history":{"date":"2026-07-13","times":["09:25:00"],"arrive":"09:25:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       elif [[ "$count" -le 10 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[],"history":null,"observedAt":"2026-07-13T01:27:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:02"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:02"],"history":{"date":"2026-07-13","times":["09:25:00","09:27:00"],"arrive":"09:27:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       fi
       ;;
     confirm_optional)
       if [[ "$count" -le 2 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"],"history":{"date":"2026-07-13","times":["09:25:00"],"arrive":"09:25:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       elif [[ "$count" -le 22 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[],"history":null,"observedAt":"2026-07-13T01:27:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:00"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:00"],"history":{"date":"2026-07-13","times":["09:25:00","09:27:00"],"arrive":"09:27:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       fi
       ;;
     calendar_absent)
-      printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+      printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"],"history":{"date":"2026-07-13","times":["09:25:00"],"arrive":"09:25:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       ;;
     calendar_recorded_no_confirm)
       if [[ "$count" -le 2 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"],"history":{"date":"2026-07-13","times":["09:25:00"],"arrive":"09:25:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:00"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:00"],"history":{"date":"2026-07-13","times":["09:25:00","09:27:00"],"arrive":"09:27:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       fi
       ;;
     *)
       if [[ "$count" -le 2 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25"],"history":{"date":"2026-07-13","times":["09:25:00"],"arrive":"09:25:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:00"]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:25","18:00"],"history":{"date":"2026-07-13","times":["09:25:00","09:27:00"],"arrive":"09:27:00","leave":null},"observedAt":"2026-07-13T01:27:01Z"}'
       fi
       ;;
   esac
@@ -169,7 +169,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"candidates":[{"area":100}]}'
     elif [[ "$count" -eq 2 ]]; then
       printf '%s\n' '{"closed":true,"text":"確定"}'
     else
@@ -184,7 +184,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"candidates":[{"area":100}]}'
     else
       printf '%s\n' '{"closed":false,"reason":"confirm_not_found"}'
     fi
@@ -197,7 +197,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"clickPoint":{"x":500,"y":300},"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"clickPoint":{"x":500,"y":300},"candidates":[{"area":100}]}'
     elif [[ "$count" -eq 2 ]]; then
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     elif [[ "$count" -le 7 ]]; then
@@ -214,7 +214,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"candidates":[{"area":100}]}'
     elif [[ "$count" -eq 2 ]]; then
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     else
@@ -229,7 +229,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"candidates":[{"area":100}]}'
     elif [[ "$count" -eq 2 ]]; then
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     elif [[ "$count" -eq 3 ]]; then
@@ -246,7 +246,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"candidates":[{"area":100}]}'
     else
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     fi
@@ -259,7 +259,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"candidates":[{"area":100}]}'
     else
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     fi
@@ -272,7 +272,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"candidates":[{"area":100}]}'
     else
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     fi
@@ -285,7 +285,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"candidates":[{"area":100}]}'
     else
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     fi
@@ -299,7 +299,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
       printf '%s\n' action >>"$ACTION_CAPTURE"
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"candidates":[{"area":100}]}'
     elif [[ "$count" -eq 2 ]]; then
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     else
@@ -314,7 +314,7 @@ case "${FAKE_OSASCRIPT_MODE:-}" in
     count=$((count + 1))
     printf '%s\n' "$count" >"$count_file"
     if [[ "$count" -eq 1 ]]; then
-      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"reason":null,"clickPoint":{"x":500,"y":300},"candidates":[{"area":100}]}'
+      printf '%s\n' '{"url":"https://pro.104.com.tw/psc2","title":"104企業大師 - 私人秘書","event":"arrive","clicked":true,"clickedAt":"2026-07-13T01:26:59Z","reason":null,"clickPoint":{"x":500,"y":300},"candidates":[{"area":100}]}'
     elif [[ "$count" -eq 2 ]]; then
       printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
     else
@@ -685,6 +685,7 @@ run_calendar_replacement_case() {
   : >"$report_capture"
   : >"$counter_file"
 
+  set +e
   PATH="$BIN_DIR:/usr/bin:/bin" \
     HOME="$TMP_DIR/home" \
     FAKE_OSASCRIPT_MODE=calendar_replacement \
@@ -696,9 +697,14 @@ run_calendar_replacement_case() {
     TIMECARD_TIMESTAMP=2026-07-13T01:55:36Z \
     TODAY=2026-07-13 \
     bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >/dev/null
+  local rc="$?"
+  set -e
 
-  assert_last_log_field "$result_log" status success
-  assert_last_log_field "$result_log" verification calendar_recorded
+  [[ "$rc" -eq 24 ]] || { printf 'replacement 必須失敗，實際 exit=%s\n' "$rc" >&2; return 1; }
+  assert_last_log_field "$result_log" status failure
+  assert_last_log_field "$result_log" verification not_verified
+  assert_last_log_field "$result_log" reason punch_outcome_unknown
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$PROJECT_DIR/logs/presence_state.json"
 }
 
 run_empty_today_baseline_case() {

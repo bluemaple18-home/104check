@@ -24,6 +24,7 @@ test("正式月曆探針讀取分開的上班與下班面板", () => {
     getComputedStyle: () => ({ display: "block", visibility: "visible" }),
   }));
   assert.deepEqual(result.todayTimes, ["09:25", "18:03"]);
+  assert.equal(result.history, null, "月曆摘要不得充當完整歷程");
 });
 
 // 執行正式 shell 與其中的 JS；僅以隔離 DOM／虛擬時間取代 Chrome 和 sleep。
@@ -37,6 +38,7 @@ const argv = process.argv.slice(2).join("\n");
 const save = () => fs.writeFileSync(statePath, JSON.stringify(s));
 if (path.basename(process.argv[1]) === "sleep") {
   s.elapsed += Number(process.argv[2]);
+  s.clockElapsed = (s.clockElapsed || 0) + Number(process.argv[2]);
   save();
   process.exit(0);
 }
@@ -75,7 +77,20 @@ const row = makeElement("13 " + panelTimes.join(" "));
 row.querySelectorAll = () => panelTimes.length ? panelTimes.map(makeElement) : s.abnormalPanel ? [makeElement("未比對")] : [];
 const view = makeElement("今日明細");
 const viewDate = makeElement(s.detailDate || "2026.10.13 星期二");
-const section = makeElement(s.noEmptyMessage ? "上班 未打卡 下班 未打卡" : "本日無打卡資料" + (s.contradictoryTime ? " 09:25:00" : ""));
+const recorded = done() && !s.reject && (!s.requireReload || s.reloadsAfterClick);
+const beforeTimes = s.beforeTimes || oldTimes.map(time => time + ":00");
+const newTime = s.newTime || "09:32:05";
+const historyTimes = recorded ? (s.afterTimes || [...beforeTimes, newTime]) : beforeTimes;
+const section = makeElement(beforeTimes.length || recorded ? historyTimes.join(" ") : s.noEmptyMessage ? "上班 未打卡 下班 未打卡" : "本日無打卡資料" + (s.contradictoryTime ? " 09:25:00" : ""));
+const event = s.slotEvent || s.event || "arrive";
+const arriveTime = recorded && (event === "arrive" || event === "both") ? newTime : beforeTimes[0] || "未打卡";
+const leaveTime = recorded && (event === "leave" || event === "both") ? newTime : s.beforeLeave || "未打卡";
+section.querySelector = (selector) => selector === ".clockIn .time" ? makeElement(arriveTime) : selector === ".clockOut .time" ? makeElement(leaveTime) : null;
+section.querySelectorAll = (selector) => selector === ".timeList .timeItem" ? historyTimes.map(time => {
+  const item = makeElement(time);
+  item.querySelector = () => makeElement(time);
+  return item;
+}) : [];
 view.querySelector = (selector) => selector === ".viewDate" ? viewDate : selector === ".clockInSection" ? section : null;
 for (const [key, el] of [["view",view],["date",viewDate],["section",section]]) {
   if (s.hiddenDetail === key) el.getBoundingClientRect = () => ({width:0,height:0});
@@ -88,7 +103,7 @@ const document = {
   body:{innerText:"隔離 104 fixture"},
   querySelectorAll(selector) {
     if (selector.includes(".date.today")) return [row];
-    if (selector === ".dailyView") return s.emptyProof ? [view] : [];
+    if (selector === ".dailyView") return s.noDetail || (s.detailLostOnReload && s.reloadsAfterClick) || (!beforeTimes.length && !s.emptyProof) ? [] : [view];
     if (selector.includes(".PSC-ClockIn")) return s.widgetMissing && !done() ? [] : [widget];
     if (selector.includes("dialog") || selector.includes(".modal")) return hasConfirm ? [dialog] : [];
     return kind === "punch" ? [punch] : hasConfirm || s.unrelatedConfirm ? [confirm] : [];
@@ -97,7 +112,10 @@ const document = {
 const getComputedStyle = () => ({display:"block",visibility:"visible"});
 const window = {getComputedStyle,outerWidth:1200,innerWidth:1200,outerHeight:900,innerHeight:800,screenX:0,screenY:0};
 const location = {hostname:"pro.104.com.tw",pathname:"/psc2",href:"https://pro.104.com.tw/psc2"};
-const output = vm.runInNewContext(script,{document,window,location,getComputedStyle});
+// 虛擬 Date 同時約束正式 click 與 DOM 觀測，與上游 TIMECARD_TIMESTAMP 無關。
+const now = Date.parse(s.clockBase || "2026-10-13T01:32:00Z") + (s.clockElapsed || 0) * 1000;
+class MockDate extends Date { constructor(...args) { super(...(args.length ? args : [now])); } }
+const output = vm.runInNewContext(script,{document,window,location,getComputedStyle,Date:MockDate});
 save();
 process.stdout.write(String(output)+"\n");
 `;
@@ -111,6 +129,7 @@ function runCase(options = {}) {
     for (const name of ["prepare_chrome_for_timecard.sh", "report_timecard_status.sh"]) {
       writeFileSync(join(temp, "scripts", name), "#!/bin/bash\nexit 0\n");
     }
+    if (options.prepareSeconds) writeFileSync(join(temp, "scripts", "prepare_chrome_for_timecard.sh"), "#!/bin/bash\nsleep " + options.prepareSeconds + "\n");
     writeFileSync(join(temp, "config", "skip_dates.txt"), "");
     const statePath = join(temp, "browser.json");
     writeFileSync(statePath, JSON.stringify({
@@ -122,7 +141,8 @@ function runCase(options = {}) {
       writeFileSync(join(temp, "bin", name), "#!"+process.execPath+"\n"+driver, {mode:0o700});
     }
     const env = {...process.env, PATH:join(temp,"bin")+":/usr/bin:/bin",
-      FAKE_BROWSER_STATE:statePath, TIMECARD_EVENT:"arrive",TODAY:"2026-10-13",
+      FAKE_BROWSER_STATE:statePath, TIMECARD_EVENT:options.event || "arrive",TODAY:"2026-10-13",
+      TIMECARD_TIMESTAMP:options.timestamp || "2026-10-12T23:00:00Z",
       TIMECARD_CALENDAR_POLL_ATTEMPTS:"20",TIMECARD_CALENDAR_POLL_INTERVAL_SECONDS:"1"};
     delete env.TIMECARD_STATE_PATH;
     delete env.TIMECARD_LOG_DIR;
@@ -152,6 +172,43 @@ test("沒有確認視窗的慢回應以不重載方式回讀", () => {
   assert.equal(r.browser.clicks,1);
   assert.equal(r.browser.confirmClicks,0);
 });
+
+test("leave 保留完整歷程，新增秒級紀錄須對應下班欄位", () => {
+  const r=runCase({event:"leave",hasDialog:false});
+  assert.equal(r.exit,0,JSON.stringify(r));
+  assert.deepEqual(r.record.calendar.history.times,["09:25:00","09:32:05"]);
+  assert.equal(r.record.calendar.history.leave,"09:32:05");
+});
+
+test("prepare 耗時不放寬本次視窗，使用 click 前時刻而非上游 TS", () => {
+  const r=runCase({prepareSeconds:300,newTime:"09:37:05",hasDialog:false});
+  assert.equal(r.exit,0,JSON.stringify(r));
+  assert.equal(r.record.result.clickedAt,"2026-10-13T01:37:01.000Z");
+});
+
+for (const [label, options] of [
+  ["同長度替換", {beforeTimes:["09:25:00","13:39:00"],afterTimes:["09:25:00","18:02:00"],newTime:"18:02:00",clockBase:"2026-10-13T10:01:58Z"}],
+  ["舊紀錄重複次數減少", {beforeTimes:["09:25:00","09:25:00"],afterTimes:["09:25:00","09:32:05"]}],
+  ["一次多筆新增", {afterTimes:["09:25:00","09:32:04","09:32:05"]}],
+  ["arrive 卻改變下班欄位", {slotEvent:"leave"}],
+  ["leave 卻改變上班欄位", {event:"leave",slotEvent:"arrive"}],
+  ["同分鐘但 click 前的舊 append", {newTime:"09:32:00"}],
+  ["prepare 期間的舊 append", {prepareSeconds:300}],
+  ["晚於觀測時刻", {newTime:"09:33:00"}],
+  ["手動事件同時變更兩欄", {event:"manual",slotEvent:"both"}],
+  ["手動事件沒有對應欄位", {event:"manual",slotEvent:"none"}],
+  ["跨台北午夜", {clockBase:"2026-10-13T15:59:58Z",newTime:"00:00:01"}],
+  ["缺少秒數", {newTime:"09:32"}],
+  ["reload 後明細關閉不可降回摘要", {requireReload:true,detailLostOnReload:true}],
+]) {
+  test("新增證明不足即 fail closed："+label, () => {
+    const r=runCase(options);
+    assert.equal(r.exit,24,JSON.stringify(r));
+    assert.equal(r.browser.clicks,1);
+    assert.equal(r.record.verification,"not_verified");
+    assert.equal(r.record.reason,"punch_outcome_unknown");
+  });
+}
 test("請求一直處理中即停止；不 reload 中斷、不第二次打卡", () => {
   const r=runCase({latency:1000});
   assert.equal(r.exit,24,JSON.stringify(r));
@@ -223,3 +280,16 @@ test("元件與 dialog 消失時不點擊頁面其他確定按鈕", () => {
   assert.equal(r.browser.confirmClicks,0);
   assert.equal(r.browser.clicks,1);
 });
+
+test("104秒級紀錄與點擊同秒可對帳，不誤拒絕正常新增", () => {
+  const r=runCase({clockBase:"2026-10-13T01:32:00.500Z",newTime:"09:32:01"});
+  assert.equal(r.exit,0,JSON.stringify(r));
+  assert.equal(r.record.verification,"calendar_recorded");
+});
+for (const slotEvent of ["arrive", "leave"]) {
+  test("manual僅允許唯一對應新增的"+slotEvent+"欄位", () => {
+    const r=runCase({event:"manual",slotEvent});
+    assert.equal(r.exit,0,JSON.stringify(r));
+    assert.equal(r.record.verification,"calendar_recorded");
+  });
+}
