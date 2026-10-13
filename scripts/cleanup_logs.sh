@@ -15,6 +15,8 @@ fi
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG_DIR="$ROOT_DIR/logs"
 ARCHIVE_DIR="$LOG_DIR/archive"
+# 測試可將暫存清理限制於私有目錄，避免碰觸主機的真實暫存檔。
+CLEANUP_TMP_ROOT="${CLEANUP_TMP_ROOT:-/private/tmp}"
 
 printf 'mode=%s\n' "$MODE"
 printf 'retention_days=%s\n' "$RETENTION_DAYS"
@@ -57,7 +59,7 @@ collect_candidates() {
       -print
   fi
 
-  find /private/tmp \
+  find "$CLEANUP_TMP_ROOT" \
     -maxdepth 1 \
     -type f \
     \( -name '104check-*.jsonl' -o -name 'timecard-agent-*.jsonl' \) \

@@ -4,6 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/104check-cleanup-test.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
+export CLEANUP_TMP_ROOT="$TMP_DIR/cleanup-root"
+mkdir -p "$CLEANUP_TMP_ROOT"
+inside="$CLEANUP_TMP_ROOT/104check-stale.jsonl"
+sentinel="$TMP_DIR/104check-outside.jsonl"
+printf 'inside\n' > "$inside"
+printf 'sentinel\n' > "$sentinel"
+touch -t 202001010000 "$inside" "$sentinel"
 
 PROJECT_DIR="$TMP_DIR/project"
 mkdir -p "$PROJECT_DIR/scripts" "$PROJECT_DIR/logs" "$PROJECT_DIR/config" "$TMP_DIR/bin"
@@ -45,10 +52,20 @@ if [[ "$dry_exit" -ne 2 ]]; then
   exit 1
 fi
 grep -q 'would_rotate .*native_ble.jsonl' <<<"$dry_output"
+grep -Fq "would_delete $inside" <<<"$dry_output"
+if grep -Fq "$sentinel" <<<"$dry_output"; then
+  printf 'unexpected outside cleanup candidate\n' >&2; exit 1
+fi
+[[ -f "$inside" && -f "$sentinel" ]]
 [[ -f "$PROJECT_DIR/logs/native_ble.jsonl" ]]
 
 apply_output="$(MAX_LOG_BYTES=128 bash "$PROJECT_DIR/scripts/cleanup_logs.sh" --delete)"
 grep -q 'rotated .*native_ble.jsonl .*logs/archive/native_ble\.' <<<"$apply_output"
+grep -Fq "deleted $inside" <<<"$apply_output"
+if grep -Fq "$sentinel" <<<"$apply_output"; then
+  printf 'unexpected outside cleanup deletion\n' >&2; exit 1
+fi
+[[ ! -e "$inside" && "$(cat "$sentinel")" == sentinel ]]
 [[ ! -f "$PROJECT_DIR/logs/native_ble.jsonl" ]]
 [[ -f "$PROJECT_DIR/logs/small.log" ]]
 
@@ -135,3 +152,4 @@ grep -q -- '-x presence-native' "$TMP_DIR/pkill.capture"
 grep -q 'stop active_monitor capacity_guard' "$PROJECT_DIR/logs/workday_guard.log"
 
 printf '%s\n' 'cleanup log tests passed'
+[[ "$(cat "$sentinel")" == sentinel ]]
