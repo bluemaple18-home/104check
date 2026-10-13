@@ -6,3 +6,8 @@ logs/
 __pycache__/
 *.pyc
 .DS_Store
+.tools/
+
+# 本機驗收原始輸出與回退副本；版本庫只保留整合摘要。
+.ai/receipts/*
+!.ai/receipts/104-integration-20261013.md

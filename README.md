@@ -1,6 +1,6 @@
 # 104 打卡輔助原型
 
-目前階段只做「附近裝置偵測」，不會登入 104、不會打卡。
+本專案包含附近裝置偵測與 104 打卡流程，正式打卡使用目前 Chrome 的登入狀態與 AppleScript。
 
 ## 目標
 
@@ -77,6 +77,10 @@ open PresenceNative.app --args \
 此腳本使用目前 Chrome 的登入狀態，不保存帳密。Chrome 需先開啟：
 
 `檢視 > 開發人員 > 允許 Apple 事件的 JavaScript`
+
+隔離回歸測試：`bash tests/test_operational_scripts.sh`。測試使用 mock 與暫存狀態，不會實際打卡；需 Node.js（內建測試工具，無套件依賴）及 Swift 工具鏈。
+
+正式流程使用 Chrome AppleScript。打卡請求顯示「打卡中」時會等待；逾時或探針錯誤即停止，不重新整理或再次點擊。只有回讀到今天新增的正式出勤時間才算成功。
 
 手動測試：
 
@@ -284,7 +288,7 @@ active log 預設超過 20 MiB 時會先列為 rotation candidate；`--delete` �
 MAX_LOG_BYTES=10485760 bash scripts/cleanup_logs.sh --delete
 ```
 
-容量閘門預設同時限制 `logs/` 總量 100 MiB、檔案數 100，並要求工作磁碟至少保留 10% 可用空間。dry-run 偵測到任一超限時會回傳 exit 2；工作日 guard 會在每次 5 分鐘巡檢套用同一組限制，monitor 執行中超限會立即停止。可用 `MAX_TOTAL_BYTES`、`MAX_LOG_FILE_COUNT` 與 `MIN_FREE_PERCENT` 調整。
+容量閘門預設同時限制 `logs/` 總量 100 MiB、檔案數 100。內建卷使用 ai-core 既有原生容量感測，保留量為 `max(20 GiB, 10%)`；量測失敗也會拒絕。dry-run 偵測到任一超限時回傳 exit 2；工作日 guard 每 5 分鐘使用同一判定。`MIN_FREE_PERCENT` 只能提高，不可低於 10。
 
 ## Log Freshness 匯出
 
