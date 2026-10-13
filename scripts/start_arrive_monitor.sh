@@ -44,7 +44,10 @@ except Exception:
     raise SystemExit
 
 if state.get("date") == today:
-    print(str(state.get("automationBlockedReason") or ""))
+    reason = state.get("automationBlockedReason")
+    if not reason and state.get("punchOutcomeUnknownArrive") is True:
+        reason = "punch_outcome_unknown"
+    print(str(reason or ""))
 PY
   fi
 )"
@@ -63,7 +66,7 @@ if [[ "$CURRENT_MINUTES" -ge "$arrive_cutoff_minutes" ]]; then
   exit 0
 fi
 
-if /usr/bin/pgrep -x presence-native >/dev/null 2>&1; then
+if "${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}" -x presence-native >/dev/null 2>&1; then
   printf 'arrive_monitor_already_running target=%s\n' "$TARGET"
   exit 0
 fi

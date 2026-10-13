@@ -79,11 +79,11 @@ fi
 
 state_summary="$(
   if [[ -f "$STATE_PATH" ]]; then
-    /usr/bin/python3 - "$STATE_PATH" "$TODAY" <<'PY' || true
+    /usr/bin/python3 - "$STATE_PATH" "$TODAY" "$CURRENT_MINUTES" "$checkout_start_minutes" <<'PY' || true
 import json
 import sys
 
-path, today = sys.argv[1], sys.argv[2]
+path, today, current_minutes, checkout_minutes = sys.argv[1:]
 try:
     with open(path, "r", encoding="utf-8") as fh:
         state = json.load(fh)
@@ -94,11 +94,15 @@ except Exception:
 if state.get("date") != today:
     print("stale false false -")
 else:
+    reason = state.get("automationBlockedReason")
+    unknown_field = "punchOutcomeUnknownArrive" if int(current_minutes) < int(checkout_minutes) else "punchOutcomeUnknownLeave"
+    if not reason and state.get(unknown_field) is True:
+        reason = "punch_outcome_unknown"
     print(
         "today",
         str(state.get("didArrive") is True).lower(),
         str(state.get("didLeave") is True).lower(),
-        str(state.get("automationBlockedReason") or "-"),
+        str(reason or "-"),
     )
 PY
   else

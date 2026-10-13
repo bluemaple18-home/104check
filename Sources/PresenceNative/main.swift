@@ -63,7 +63,9 @@ func runNativeClickIfRequested(arguments: [String]) -> Never? {
     exit(0)
 }
 
+#if !BLE_FLOW_TEST
 _ = runNativeClickIfRequested(arguments: CommandLine.arguments)
+#endif
 
 struct ScanEvent: Codable {
     let timestamp: String
@@ -141,6 +143,7 @@ struct CommandResult {
 
 final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     private var manager: CBCentralManager!
+    private let clock: () -> Date
     private let formatter = ISO8601DateFormatter()
     private let runId = UUID().uuidString
     private let endAt: Date
@@ -174,9 +177,12 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         presentRSSIThreshold: Int,
         stopAfterArrive: Bool,
         stopAfterLeave: Bool,
-        monitorTimeoutMinutes: TimeInterval?
+        monitorTimeoutMinutes: TimeInterval?,
+        clock: @escaping () -> Date = Date.init,
+        startBluetooth: Bool = true
     ) {
-        self.endAt = Date().addingTimeInterval(seconds)
+        self.clock = clock
+        self.endAt = clock().addingTimeInterval(seconds)
         self.targetNameFragments = targetNameFragments.map { $0.lowercased() }
         self.logPath = logPath
         self.monitorMode = monitorMode
@@ -189,11 +195,11 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         self.stopAfterArrive = stopAfterArrive
         self.stopAfterLeave = stopAfterLeave
         if let monitorTimeoutMinutes {
-            self.monitorTimeoutAt = Date().addingTimeInterval(monitorTimeoutMinutes * 60)
+            self.monitorTimeoutAt = clock().addingTimeInterval(monitorTimeoutMinutes * 60)
         } else {
             self.monitorTimeoutAt = nil
         }
-        self.state = Self.loadState(path: statePath, today: Self.todayString())
+        self.state = Self.loadState(path: statePath, today: Self.todayString(clock()))
         if let lastSeenAt = state.lastSeenAt {
             self.lastSeenAt = formatter.date(from: lastSeenAt)
         }
@@ -203,7 +209,9 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             message: "PresenceNative 初始化",
             extra: ["monitorMode": monitorMode]
         )
-        self.manager = CBCentralManager(delegate: self, queue: .main)
+        if startBluetooth {
+            self.manager = CBCentralManager(delegate: self, queue: .main)
+        }
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -246,7 +254,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         let serviceUUIDs = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
 
         let event = ScanEvent(
-            timestamp: formatter.string(from: Date()),
+            timestamp: formatter.string(from: clock()),
             identifier: peripheral.identifier.uuidString,
             name: peripheral.name,
             localName: localName,
@@ -255,6 +263,11 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             serviceUUIDs: serviceUUIDs.map { $0.uuidString }
         )
 
+        receive(event)
+    }
+
+    // 與 BLE callback 共用的事件入口，隔離測試直接送入 advertisement。
+    func receive(_ event: ScanEvent) {
         guard shouldPrint(event) else {
             return
         }
@@ -290,13 +303,13 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             return
         }
 
-        let now = Date()
+        let now = clock()
         lastSeenAt = now
         let nowString = formatter.string(from: now)
         state.lastSeenAt = nowString
 
         if isWorkday(now), !state.didArrive {
-            guard shouldAttemptCommand(lastAttemptAt: state.lastArriveAttemptAt, now: now) else {
+            guard shouldAttemptCommand(lastAttemptAt: state.lastArriveAttemptAt, outcomeUnknown: state.punchOutcomeUnknownArrive, now: now) else {
                 saveState()
                 return
             }
@@ -341,8 +354,8 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         }
     }
 
-    private func evaluateDeparture() {
-        let now = Date()
+    func evaluateDeparture() {
+        let now = clock()
         guard isWorkday(now), state.didArrive, !state.didLeave else {
             return
         }
@@ -358,7 +371,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             return
         }
 
-        guard shouldAttemptCommand(lastAttemptAt: state.lastLeaveAttemptAt, now: now) else {
+        guard shouldAttemptCommand(lastAttemptAt: state.lastLeaveAttemptAt, outcomeUnknown: state.punchOutcomeUnknownLeave, now: now) else {
             return
         }
         state.lastLeaveAttemptAt = formatter.string(from: now)
@@ -394,7 +407,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         attemptId: String? = nil
     ) {
         var payload: [String: Any] = [
-            "timestamp": formatter.string(from: Date()),
+            "timestamp": formatter.string(from: clock()),
             "runId": runId,
             "agentEvent": event,
             "detail": detail
@@ -411,7 +424,12 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         }
     }
 
-    private func shouldAttemptCommand(lastAttemptAt: String?, now: Date) -> Bool {
+    private func shouldAttemptCommand(lastAttemptAt: String?, outcomeUnknown: Bool?, now: Date) -> Bool {
+        // 同事件結果不明跨重啟不重送；人工處理中的 automation 阻擋仍為全域。
+        guard state.automationBlockedReason?.isEmpty != false,
+              outcomeUnknown != true else {
+            return false
+        }
         guard let lastAttemptAt,
               let lastAttemptDate = formatter.date(from: lastAttemptAt) else {
             return true
@@ -441,7 +459,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         var environment = ProcessInfo.processInfo.environment
         environment.merge([
             "TIMECARD_EVENT": event,
-            "TIMECARD_TIMESTAMP": formatter.string(from: Date())
+            "TIMECARD_TIMESTAMP": formatter.string(from: clock())
         ]) { _, new in new }
         if let statePath {
             environment["TIMECARD_STATE_PATH"] = statePath
@@ -500,7 +518,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     }
 
     private func shouldStopForMonitorTimeout() -> Bool {
-        guard let monitorTimeoutAt, Date() >= monitorTimeoutAt else {
+        guard let monitorTimeoutAt, clock() >= monitorTimeoutAt else {
             return false
         }
         stopMonitor(reason: "monitor_timeout")
@@ -508,7 +526,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     }
 
     private func stopMonitor(reason: String) {
-        manager.stopScan()
+        manager?.stopScan()
         emitLifecycleEvent(
             status: "done",
             message: "掃描結束",
@@ -523,7 +541,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         extra: [String: Any] = [:]
     ) {
         var payload: [String: Any] = [
-            "timestamp": formatter.string(from: Date()),
+            "timestamp": formatter.string(from: clock()),
             "runId": runId,
             "status": status,
             "message": message
@@ -555,8 +573,8 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         }
     }
 
-    private func resetStateIfNeeded() {
-        let today = Self.todayString()
+    func resetStateIfNeeded() {
+        let today = Self.todayString(clock())
         guard state.date != today else {
             return
         }
@@ -600,12 +618,12 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         return (components.hour ?? 0) * 60 + (components.minute ?? 0)
     }
 
-    private static func todayString() -> String {
+    private static func todayString(_ now: Date) -> String {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        return formatter.string(from: now)
     }
 
     private static func loadState(path: String?, today: String) -> AgentState {
@@ -737,6 +755,7 @@ func parseArguments() -> Arguments {
     return result
 }
 
+#if !BLE_FLOW_TEST
 let arguments = parseArguments()
 let scanner = BluetoothScanner(
     seconds: arguments.seconds,
@@ -756,3 +775,5 @@ let scanner = BluetoothScanner(
 withExtendedLifetime(scanner) {
     CFRunLoopRun()
 }
+
+#endif
