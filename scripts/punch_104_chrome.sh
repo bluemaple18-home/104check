@@ -765,7 +765,8 @@ if [[ "$confirm_exit" -ne 0 ]]; then
   break
 fi
 
-confirm_phase="$(python3 - "$CONFIRM_RESULT" <<'PY'
+IFS=$'\t' read -r confirm_phase confirm_reason < <(
+python3 - "$CONFIRM_RESULT" <<'PY'
 import json
 import sys
 
@@ -774,13 +775,13 @@ try:
     if value.get("pending") is True:
         print("pending")
     elif value.get("closed") is True or value.get("reason") == "no_confirmation_needed":
-        print("ready")
+        print("ready\t" + str(value.get("reason") or "closed"))
     else:
         print("unavailable")
 except Exception:
     print("invalid_result")
 PY
-)"
+)
 [[ "$confirm_phase" == "pending" ]] || break
 [[ "$confirm_attempt" -eq "$CALENDAR_POLL_ATTEMPTS" ]] || sleep "$CALENDAR_POLL_INTERVAL_SECONDS"
 done
@@ -791,26 +792,6 @@ if [[ "$confirm_phase" != "ready" ]]; then
   persist_punch_outcome_unknown "$TS"
   write_result
   exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
-fi
-
-IFS=$'\t' read -r confirm_valid confirm_closed confirm_reason < <(
-  python3 - "$CONFIRM_RESULT" <<'PY'
-import json
-import sys
-
-try:
-    confirm = json.loads(sys.argv[1])
-except Exception:
-    print("false\tfalse\tinvalid_confirm_json")
-    raise SystemExit
-
-closed = confirm.get("closed") is True
-print(f"true\t{str(closed).lower()}\t{str(confirm.get('reason') or '')}")
-PY
-)
-
-if [[ "$confirm_valid" != "true" ]]; then
-  confirm_reason="${confirm_reason:-invalid_confirm_json}"
 fi
 
 if calendar_reconciled; then
