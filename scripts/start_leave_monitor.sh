@@ -6,6 +6,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG_DIR="$PROJECT_DIR/logs"
 STATE_PATH="$LOG_DIR/presence_state.json"
 NATIVE_LOG="$LOG_DIR/native_ble.jsonl"
+CAPACITY_GUARD_SCRIPT="${CAPACITY_GUARD_SCRIPT:-$PROJECT_DIR/scripts/cleanup_logs.sh}"
 
 TARGET="${TARGET_BEACON_NAME:-ExampleBeacon}"
 ABSENCE_MINUTES="${ABSENCE_MINUTES:-5}"
@@ -51,6 +52,14 @@ fi
 if "${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}" -x presence-native >/dev/null 2>&1; then
   printf 'leave_monitor_already_running target=%s\n' "$TARGET"
   exit 0
+fi
+
+# 容量拒絕或感測失敗時，保留原 state 且不得啟動。
+capacity_status=0
+capacity_output="$(bash "$CAPACITY_GUARD_SCRIPT" 2>&1)" || capacity_status=$?
+if [[ "$capacity_status" -ne 0 ]]; then
+  printf 'leave_monitor_blocked capacity_guard status=%s detail=%s\n' "$capacity_status" "$capacity_output"
+  exit "$capacity_status"
 fi
 
 NOW_ISO="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"

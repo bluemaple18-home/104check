@@ -6,6 +6,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG_DIR="$PROJECT_DIR/logs"
 STATE_PATH="$LOG_DIR/presence_state.json"
 NATIVE_LOG="$LOG_DIR/native_ble.jsonl"
+CAPACITY_GUARD_SCRIPT="${CAPACITY_GUARD_SCRIPT:-$PROJECT_DIR/scripts/cleanup_logs.sh}"
 TODAY="${TODAY:-$(date +"%Y-%m-%d")}"
 CURRENT_MINUTES="${CURRENT_MINUTES:-$((10#$(date +"%H") * 60 + 10#$(date +"%M")))}"
 
@@ -87,6 +88,14 @@ PY
 then
   printf 'arrive_monitor_already_completed target=%s date=%s\n' "$TARGET" "$TODAY"
   exit 0
+fi
+
+# 直接入口也必須通過容量檢查；感測失敗時不得啟動。
+capacity_status=0
+capacity_output="$(bash "$CAPACITY_GUARD_SCRIPT" 2>&1)" || capacity_status=$?
+if [[ "$capacity_status" -ne 0 ]]; then
+  printf 'arrive_monitor_blocked capacity_guard status=%s detail=%s\n' "$capacity_status" "$capacity_output"
+  exit "$capacity_status"
 fi
 
 open "$PROJECT_DIR/PresenceNative.app" --args \

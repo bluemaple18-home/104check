@@ -14,6 +14,7 @@ printf '#!/bin/bash\nprintf "unexpected kill\\n" >> "$CALLS"\nexit 99\n' > "$TMP
 chmod +x "$TMP/bin/"*
 export PATH="$TMP/bin:$PATH" CALLS="$TMP/calls" TODAY=2026-10-13 WEEKDAY=2
 export PRESENCE_PGREP_BIN="$TMP/bin/pgrep" PRESENCE_PKILL_BIN="$TMP/bin/pkill"
+export CAPACITY_GUARD_SCRIPT="$TMP/scripts/cleanup_logs.sh"
 failures=0
 for key in punchOutcomeUnknownArrive punchOutcomeUnknownLeave; do
   for scenario in start_arrive_monitor:572:Arrive start_leave_monitor:1080:Leave ensure_workday_monitor:572:Arrive ensure_workday_monitor:1080:Leave; do
@@ -63,3 +64,48 @@ for entry in start_arrive_monitor start_leave_monitor ensure_workday_monitor; do
   [[ ! -s "$CALLS" ]]
 done
 printf 'PASS 8 同事件阻擋／跨事件放行組合；隔日解除；下班既有啟動寬限\n'
+
+# 兩個直接入口都檢查容量；guard、App 與程序控制全程為 mock。
+cat > "$TMP/scripts/capacity_mock.sh" <<'SH'
+#!/bin/bash
+printf 'guard %s\n' "$*" >> "$GUARD_CALLS"
+if [[ -e "$STATE_BEFORE" ]]; then
+  cmp -s "$STATE_BEFORE" "$TEST_STATE" || exit 98
+else
+  [[ ! -e "$TEST_STATE" ]] || exit 98
+fi
+printf 'fixture_capacity_status=%s\n' "$GUARD_EXIT"
+exit "$GUARD_EXIT"
+SH
+export GUARD_CALLS="$TMP/guard-calls" STATE_BEFORE="$TMP/before.json" TEST_STATE="$TMP/logs/presence_state.json"
+for entry in start_arrive_monitor start_leave_monitor; do
+  for scenario in allow deny missing failure; do
+    for state_kind in existing absent; do
+      printf '{"date":"2026-10-12","didArrive":false,"didLeave":true,"keep":"sentinel"}\n' > "$TEST_STATE"
+      if [[ "$state_kind" == absent ]]; then rm "$TEST_STATE"; fi
+      # guard 執行時 state 必須仍是啟動前的內容或維持不存在。
+      if [[ -e "$TEST_STATE" ]]; then cp "$TEST_STATE" "$STATE_BEFORE"; else rm -f "$STATE_BEFORE"; fi
+      : > "$CALLS"; : > "$GUARD_CALLS"
+      export CAPACITY_GUARD_SCRIPT="$TMP/scripts/capacity_mock.sh" GUARD_EXIT=0
+      case "$scenario" in
+        deny) GUARD_EXIT=2 ;;
+        missing) CAPACITY_GUARD_SCRIPT="$TMP/scripts/missing.sh" ;;
+        failure) GUARD_EXIT=17 ;;
+      esac
+      status=0
+      CURRENT_MINUTES=572 bash "$TMP/scripts/$entry.sh" > "$TMP/output" 2>&1 || status=$?
+      if [[ "$scenario" == allow ]]; then
+        [[ "$status" -eq 0 && "$(wc -l < "$CALLS" | tr -d ' ')" == 1 ]]
+        grep -q -- '--monitor' "$CALLS"
+      else
+        [[ "$status" -ne 0 && ! -s "$CALLS" ]]
+        grep -q 'blocked capacity_guard' "$TMP/output"
+        if [[ "$state_kind" == existing ]]; then cmp -s "$STATE_BEFORE" "$TEST_STATE"; else [[ ! -e "$TEST_STATE" ]]; fi
+      fi
+      if [[ "$scenario" != missing ]]; then
+        [[ "$(cat "$GUARD_CALLS")" == 'guard ' ]]
+      fi
+    done
+  done
+done
+printf 'PASS 兩個入口容量允許／拒絕／missing／感測失敗；既有與不存在 state\n'
