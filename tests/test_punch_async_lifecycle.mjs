@@ -20,7 +20,7 @@ test("正式月曆探針讀取分開的上班與下班面板", () => {
   const payload = readFileSync(source, "utf8").split("calendar_payload='", 2)[1]?.split("\n'\n\nJS_FILE=", 1)[0];
   assert.ok(payload);
   const result = JSON.parse(runInNewContext(payload, {
-    document: { querySelectorAll: () => [row] },
+    document: { querySelectorAll: (selector) => selector === ".date.today" ? [row] : [] },
     getComputedStyle: () => ({ display: "block", visibility: "visible" }),
   }));
   assert.deepEqual(result.todayTimes, ["09:25", "18:03"]);
@@ -68,10 +68,19 @@ punch.click = () => {s.clicks++; s.elapsed=0;};
 const confirm = makeElement("確定");
 confirm.click = () => {s.confirmClicks++; s.confirmed=true;};
 const widget = makeElement(busy() ? "打卡中..." : "打卡");
-const panelTimes = done() && !s.reject ? ["09:25","09:32"] : ["09:25"];
+if (s.widgetHidden && !done()) widget.getBoundingClientRect = () => ({width:0,height:0});
+const oldTimes = s.emptyBaseline && s.elapsed < (s.oldRecordDelay ?? Infinity) ? [] : ["09:25"];
+const panelTimes = done() && !s.reject && (!s.requireReload || s.reloadsAfterClick) ? [...oldTimes,"09:32"] : oldTimes;
 const row = makeElement("13 " + panelTimes.join(" "));
-row.querySelectorAll = () => panelTimes.map(makeElement);
-const dialog = makeElement("打卡成功！確定");
+row.querySelectorAll = () => panelTimes.length ? panelTimes.map(makeElement) : s.abnormalPanel ? [makeElement("未比對")] : [];
+const view = makeElement("今日明細");
+const viewDate = makeElement(s.detailDate || "2026.10.13 星期二");
+const section = makeElement(s.noEmptyMessage ? "上班 未打卡 下班 未打卡" : "本日無打卡資料" + (s.contradictoryTime ? " 09:25:00" : ""));
+view.querySelector = (selector) => selector === ".viewDate" ? viewDate : selector === ".clockInSection" ? section : null;
+for (const [key, el] of [["view",view],["date",viewDate],["section",section]]) {
+  if (s.hiddenDetail === key) el.getBoundingClientRect = () => ({width:0,height:0});
+}
+const dialog = makeElement(s.genericDialog ? "處理提示 確定" : "打卡成功！確定");
 dialog.querySelectorAll = () => [confirm];
 const hasConfirm = done() && s.hasDialog && !s.confirmed;
 const document = {
@@ -79,9 +88,10 @@ const document = {
   body:{innerText:"隔離 104 fixture"},
   querySelectorAll(selector) {
     if (selector.includes(".date.today")) return [row];
-    if (selector.includes(".PSC-ClockIn")) return [widget];
+    if (selector === ".dailyView") return s.emptyProof ? [view] : [];
+    if (selector.includes(".PSC-ClockIn")) return s.widgetMissing && !done() ? [] : [widget];
     if (selector.includes("dialog") || selector.includes(".modal")) return hasConfirm ? [dialog] : [];
-    return kind === "punch" ? [punch] : hasConfirm ? [confirm] : [];
+    return kind === "punch" ? [punch] : hasConfirm || s.unrelatedConfirm ? [confirm] : [];
   }
 };
 const getComputedStyle = () => ({display:"block",visibility:"visible"});
@@ -125,18 +135,20 @@ function runCase(options = {}) {
   } finally { rmSync(temp,{recursive:true,force:true}); }
 }
 
-test("5 秒非同步請求先完成再 reload，確認與打卡都僅一次", () => {
-  const r=runCase();
+test("明確成功回應後可重載更新月曆，確認與打卡都僅一次", () => {
+  const r=runCase({requireReload:true});
   assert.equal(r.exit,0,JSON.stringify(r));
   assert.equal(r.browser.pendingReloads,0);
+  assert.equal(r.browser.reloadsAfterClick,1);
   assert.equal(r.browser.clicks,1);
   assert.equal(r.browser.confirmClicks,1);
   assert.equal(r.record.verification,"calendar_recorded");
 });
-test("沒有確認視窗的慢回應也要等請求完成再回讀", () => {
+test("沒有確認視窗的慢回應以不重載方式回讀", () => {
   const r=runCase({hasDialog:false});
   assert.equal(r.exit,0,JSON.stringify(r));
   assert.equal(r.browser.pendingReloads,0);
+  assert.equal(r.browser.reloadsAfterClick,0);
   assert.equal(r.browser.clicks,1);
   assert.equal(r.browser.confirmClicks,0);
 });
@@ -158,4 +170,56 @@ test("伺服器沒有新增時間時仍失敗，不因確認關閉就判成功",
   assert.equal(r.exit,24,JSON.stringify(r));
   assert.equal(r.browser.clicks,1);
   assert.equal(r.record.verification,"not_verified");
+});
+
+test("可見今日明細明示本日無打卡資料，允許首筆打卡", () => {
+  const r=runCase({emptyBaseline:true,emptyProof:true,abnormalPanel:true});
+  assert.equal(r.exit,0,JSON.stringify(r));
+  assert.equal(r.browser.clicks,1);
+  assert.equal(r.record.verification,"calendar_recorded");
+});
+for (const options of [
+  {}, {abnormalPanel:true}, {emptyProof:true,detailDate:"2026.10.12 星期一"},
+  {emptyProof:true,detailDate:"2026.10.130 星期二"}, {emptyProof:true,noEmptyMessage:true}, {emptyProof:true,contradictoryTime:true},
+  ...["view","date","section"].map(hiddenDetail => ({emptyProof:true,hiddenDetail})),
+]) {
+  test("空白日缺乏今日可見正向證據即拒絕："+JSON.stringify(options), () => {
+    const r=runCase({emptyBaseline:true,reject:true,oldRecordDelay:25,...options});
+    assert.equal(r.exit,25,JSON.stringify(r));
+    assert.equal(r.browser.clicks,0);
+    assert.equal(r.browser.reloadsBeforeClick,0);
+    assert.equal(r.browser.reloadsAfterClick,0);
+    assert.equal(r.record.reason,"calendar_baseline_not_ready");
+  });
+}
+test("列已存在、舊時間延遲載入須先收為基準，拒絕打卡不可成功", () => {
+  const r=runCase({emptyBaseline:true,oldRecordDelay:4,reject:true});
+  assert.equal(r.exit,24,JSON.stringify(r));
+  assert.deepEqual(r.record.baseline.todayTimes,["09:25"]);
+  assert.equal(r.record.verification,"not_verified");
+});
+for (const widget of ["widgetMissing","widgetHidden"]) {
+  test(widget+" 且無 dialog 時等待逾時，不重載或重送", () => {
+    const r=runCase({[widget]:true,hasDialog:false,latency:1000});
+    assert.equal(r.exit,24,JSON.stringify(r));
+    assert.equal(r.browser.reloadsAfterClick,0);
+    assert.equal(r.browser.clicks,1);
+    assert.notEqual(r.record.confirm.reason,"no_confirmation_needed");
+  });
+}
+
+test("一般提示關閉不算成功回應，不得重載", () => {
+  const r=runCase({genericDialog:true,reject:true});
+  assert.equal(r.browser.confirmClicks,0);
+  assert.equal(r.exit,24,JSON.stringify(r));
+  assert.equal(r.browser.reloadsAfterClick,0);
+  assert.equal(r.browser.clicks,1);
+});
+
+test("元件與 dialog 消失時不點擊頁面其他確定按鈕", () => {
+  const r=runCase({widgetMissing:true,hasDialog:false,unrelatedConfirm:true,latency:1000});
+  assert.equal(r.exit,24,JSON.stringify(r));
+  assert.equal(r.browser.reloadsAfterClick,0);
+  assert.equal(r.browser.confirmClicks,0);
+  assert.equal(r.browser.clicks,1);
 });

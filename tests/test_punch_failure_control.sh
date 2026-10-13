@@ -61,7 +61,7 @@ if [[ "$*" == *timecard_104_calendar* ]]; then
       ;;
     baseline_delayed_old)
       if [[ "$count" -le 20 ]]; then
-        printf '%s\n' '{"todayRowReady":false,"todayPunchReady":false,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
       else
         printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
       fi
@@ -84,7 +84,7 @@ if [[ "$*" == *timecard_104_calendar* ]]; then
       ;;
     empty_today_then_recorded)
       if [[ "$count" -le 2 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[],"emptyDayDates":["2026-07-13"]}'
       else
         printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
       fi
@@ -95,14 +95,14 @@ if [[ "$*" == *timecard_104_calendar* ]]; then
       if [[ "$click_count" -ge 1 ]]; then
         printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
       else
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[],"emptyDayDates":["2026-07-13"]}'
       fi
       ;;
     delayed_empty_today_then_recorded)
       if [[ "$count" -eq 1 ]]; then
         printf '%s\n' '{"todayRowReady":true,"todayPunchReady":false,"todayTimes":[]}'
       elif [[ "$count" -le 3 ]]; then
-        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[]}'
+        printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":[],"emptyDayDates":["2026-07-13"]}'
       else
         printf '%s\n' '{"todayRowReady":true,"todayPunchReady":true,"todayTimes":["09:27"]}'
       fi

@@ -433,17 +433,22 @@ close_dialog_payload='
   };
   const textOf = (el) => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
   // 104 的非同步 POST 尚在處理時，不關閉視窗或重新載入頁面。
-  const pending = Array.from(document.querySelectorAll(".PSC-ClockIn"))
-    .some((el) => visible(el) && textOf(el).includes("打卡中"));
+  const widgets = Array.from(document.querySelectorAll(".PSC-ClockIn")).filter(visible);
+  const pending = widgets.some((el) => textOf(el).includes("打卡中"));
   if (pending) {
     return JSON.stringify({ closed: false, pending: true, reason: "punch_request_pending" });
   }
   const dialogs = Array.from(document.querySelectorAll("[role=dialog], [aria-modal=true], .modal, .dialog, .swal2-container, .ant-modal, .el-dialog"))
     .filter(visible);
-  const candidates = Array.from(document.querySelectorAll("button, a, [role=button], .btn, span, div"))
+  const completedDialogs = dialogs.filter((dialog) => textOf(dialog).includes("打卡成功"));
+  const candidates = completedDialogs.flatMap((dialog) => Array.from(dialog.querySelectorAll("button, a, [role=button], .btn, span, div")))
     .filter((el) => visible(el) && okTexts.has(textOf(el)));
   const target = candidates.pop();
   if (!target) {
+    // 元件消失不代表請求完成；保持唯讀等待，不得重載或重送。
+    if (!dialogs.length && !widgets.length) {
+      return JSON.stringify({ closed: false, pending: true, reason: "punch_completion_unobserved" });
+    }
     return JSON.stringify({
       closed: false,
       pending: false,
@@ -452,7 +457,7 @@ close_dialog_payload='
     });
   }
   (target.closest("button, a, [role=button], .btn") || target).click();
-  return JSON.stringify({ closed: true, pending: false, text: textOf(target) });
+  return JSON.stringify({ closed: true, pending: false, reason: "punch_completed", text: textOf(target) });
 })()
 '
 
@@ -470,10 +475,22 @@ calendar_payload='
     const text = panel.getAttribute("title") || panel.innerText || "";
     return text.match(timePattern) || [];
   }))];
+  // 日期與空白訊息必須來自同一個可見明細；月曆「未比對」不算空白證據。
+  const emptyDayDates = Array.from(document.querySelectorAll(".dailyView"))
+    .filter(visible).flatMap((view) => {
+      const date = view.querySelector(".viewDate");
+      const section = view.querySelector(".clockInSection");
+      if (!date || !section || !visible(date) || !visible(section)) return [];
+      const match = (date.innerText || "").trim().match(/^(\d{4})\.(\d{2})\.(\d{2})(?:\s|$)/);
+      const text = section.innerText || "";
+      return match && text.includes("本日無打卡資料") && !text.match(timePattern)
+        ? [match.slice(1).join("-")] : [];
+    });
   return JSON.stringify({
     todayRowReady: Boolean(row),
     todayPunchReady: punchPanels.length > 0,
     todayTimes: times,
+    emptyDayDates,
     todayRowText: (row?.innerText || "").slice(0, 500)
   });
 })()
@@ -519,7 +536,8 @@ calendar_reconciled() {
 
   for ((attempt = 1; attempt <= CALENDAR_POLL_ATTEMPTS; attempt++)); do
     reload=false
-    [[ "$attempt" -eq 1 ]] && reload=true
+    # 只有明確成功回應才允許首次重載；元件恢復或無視窗都不足以證明完成。
+    [[ "$attempt" -eq 1 && "${confirm_reason:-}" == "punch_completed" ]] && reload=true
     printf '' >"$OSASCRIPT_ERROR_FILE"
     set +e
     CALENDAR_RESULT="$(calendar_snapshot "$reload" 2>"$OSASCRIPT_ERROR_FILE")"
@@ -574,7 +592,7 @@ calendar_baseline_ready() {
       return 1
     fi
     IFS=$'\t' read -r baseline_valid baseline_ready baseline_times < <(
-      python3 - "$BASELINE_RESULT" <<'PY'
+      python3 - "$BASELINE_RESULT" "$TODAY" <<'PY'
 import json
 import sys
 
@@ -582,11 +600,13 @@ try:
     payload = json.loads(sys.argv[1])
     times = payload.get("todayTimes")
     punch_ready = payload.get("todayPunchReady")
+    empty_dates = payload.get("emptyDayDates")
+    empty_proven = isinstance(empty_dates, list) and sys.argv[2] in empty_dates
     ready = (
         payload.get("todayRowReady") is True
         and isinstance(punch_ready, bool)
         and isinstance(times, list)
-        and (punch_ready or not times)
+        and ((punch_ready and bool(times)) or (not times and empty_proven))
     )
     print(f"true\t{str(ready).lower()}\t{json.dumps(times if ready else [])}")
 except Exception:
@@ -623,7 +643,7 @@ if ! calendar_baseline_ready; then
     DETAIL="104 今天出勤列探針執行失敗；未執行打卡或原生備援。錯誤：$CALENDAR_BASELINE_ERROR"
   else
     REASON="calendar_baseline_not_ready"
-    DETAIL="104 今天出勤列尚未穩定載入；未執行打卡或原生備援。"
+    DETAIL="104 今天出勤列尚未穩定載入，或缺乏可見今日明細的「本日無打卡資料」證據；未執行打卡或原生備援。"
     # 保留最後一筆唯讀頁面快照，供定位 DOM 變更或載入異常。
     RESULT="${BASELINE_RESULT:-{}}"
   fi
@@ -808,7 +828,7 @@ REASON="punch_outcome_unknown"
 if [[ -n "$CALENDAR_RECONCILIATION_ERROR" ]]; then
   DETAIL="104 打卡結果不明：點擊後月曆探針執行失敗（${CALENDAR_RECONCILIATION_ERROR}）；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
 else
-  DETAIL="104 打卡結果不明：月曆重載後沒有新增今天出勤時間紀錄；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
+  DETAIL="104 打卡結果不明：月曆回查沒有新增今天出勤時間紀錄；未執行第二次點擊，已停止本次事件自動重試，請人工查看 104。"
 fi
 persist_punch_outcome_unknown "$TS"
 write_result
