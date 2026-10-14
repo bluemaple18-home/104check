@@ -49,6 +49,8 @@ if [[ -n "$blocked_reason" ]]; then
   exit 0
 fi
 
+bash "$PROJECT_DIR/scripts/stop_mismatched_presence_monitor.sh" leave
+
 if "${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}" -x presence-native >/dev/null 2>&1; then
   printf 'leave_monitor_already_running target=%s\n' "$TARGET"
   exit 0

@@ -16,6 +16,7 @@ PROJECT_DIR="$TMP_DIR/project"
 mkdir -p "$PROJECT_DIR/scripts" "$PROJECT_DIR/logs" "$PROJECT_DIR/config" "$TMP_DIR/bin"
 cp "$ROOT_DIR/scripts/cleanup_logs.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/ensure_workday_monitor.sh" "$PROJECT_DIR/scripts/"
+cp "$ROOT_DIR/scripts/stop_mismatched_presence_monitor.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/is_skip_date.sh" "$PROJECT_DIR/scripts/"
 : >"$PROJECT_DIR/config/skip_dates.txt"
 

@@ -164,6 +164,46 @@ run_busy_case() {
 
 run_busy_case
 
+run_report_timeout_case() {
+  local notify_capture="$TMP_DIR/local-notify.txt"
+  local sleeper="$TMP_DIR/report-timeout.sh"
+  local local_notify="$TMP_DIR/local-notify.sh"
+
+  cat >"$sleeper" <<'SH'
+#!/usr/bin/env bash
+sleep 30
+SH
+  cat >"$local_notify" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$LOCAL_NOTIFY_CAPTURE"
+SH
+  chmod +x "$sleeper" "$local_notify"
+  : >"$notify_capture"
+  rm -f "$PROJECT_DIR/logs/timecard_notify.jsonl"
+
+  HOME="$TMP_DIR/home" \
+    TIMECARD_REPORT_BIN="$sleeper" \
+    TIMECARD_REPORT_TIMEOUT_SECONDS=1 \
+    TIMECARD_LOCAL_NOTIFY_BIN="$local_notify" \
+    LOCAL_NOTIFY_CAPTURE="$notify_capture" \
+    bash "$PROJECT_DIR/scripts/report_timecard_status.sh" \
+      --source test --event arrive --status failure --reason timeout_test --detail blocked \
+      >/dev/null
+
+  python3 - "$PROJECT_DIR/logs/timecard_notify.jsonl" <<'PY'
+import json
+import sys
+
+record = json.loads(open(sys.argv[1], encoding="utf-8").read().strip())
+assert record["notify_status"] == "report_timeout", record
+assert "report_timeout seconds=1" in record["output"], record
+PY
+  [[ -s "$notify_capture" ]]
+  ! pgrep -f "$sleeper" >/dev/null 2>&1
+}
+
+run_report_timeout_case
+
 run_agent_state_round_trip_case() {
   local swift_file="$TMP_DIR/agent-state-round-trip.swift"
 

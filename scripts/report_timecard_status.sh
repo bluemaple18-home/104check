@@ -67,6 +67,10 @@ TIMECARD_REPORT_BIN="${TIMECARD_REPORT_BIN:-}"
 if [[ -z "$TIMECARD_REPORT_BIN" && -n "$NEWCLAWD_DIR" ]]; then
   TIMECARD_REPORT_BIN="$NEWCLAWD_DIR/scripts/send_timecard_report.sh"
 fi
+TIMECARD_REPORT_TIMEOUT_SECONDS="${TIMECARD_REPORT_TIMEOUT_SECONDS:-30}"
+if [[ ! "$TIMECARD_REPORT_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  TIMECARD_REPORT_TIMEOUT_SECONDS=30
+fi
 
 write_fallback_log() {
   local notify_status="$1"
@@ -97,6 +101,7 @@ PY
 notify_local() {
   local title="104check ${EVENT} ${STATUS}"
   local message="${REASON:-$DETAIL}"
+  local notify_bin="${TIMECARD_LOCAL_NOTIFY_BIN:-/usr/bin/osascript}"
   if [[ -z "$message" ]]; then
     message="$DETAIL"
   fi
@@ -104,7 +109,7 @@ notify_local() {
     message="$STATUS"
   fi
 
-  /usr/bin/osascript \
+  "$notify_bin" \
     -e 'display notification "'"${message//\"/\\\"}"'" with title "'"${title//\"/\\\"}"'"' \
     >/dev/null 2>&1 || true
 }
@@ -119,18 +124,59 @@ if [[ -z "$TIMECARD_REPORT_BIN" || ! -x "$TIMECARD_REPORT_BIN" ]]; then
   exit 0
 fi
 
-output=""
-if ! output="$(
-  "$TIMECARD_REPORT_BIN" \
+set +e
+output="$(
+  /usr/bin/python3 - "$TIMECARD_REPORT_TIMEOUT_SECONDS" "$TIMECARD_REPORT_BIN" \
     --source "$SOURCE" \
     --event "$EVENT" \
     --status "$STATUS" \
     --time "$DISPLAY_TIME" \
     --reason "$REASON" \
-    --detail "$DETAIL" \
-    2>&1
-)"; then
-  write_fallback_log "report_failed" "$output"
+    --detail "$DETAIL" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+
+timeout_seconds = int(sys.argv[1])
+command = sys.argv[2:]
+process = subprocess.Popen(
+    command,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    start_new_session=True,
+)
+try:
+    output, _ = process.communicate(timeout=timeout_seconds)
+except subprocess.TimeoutExpired as exc:
+    os.killpg(process.pid, signal.SIGTERM)
+    try:
+        output, _ = process.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        output, _ = process.communicate()
+    if not output:
+        output = exc.stdout or ""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+    sys.stdout.write(output)
+    sys.stdout.write(f"\nreport_timeout seconds={timeout_seconds}\n")
+    raise SystemExit(124)
+
+sys.stdout.write(output or "")
+raise SystemExit(process.returncode)
+PY
+)"
+report_exit="$?"
+set -e
+
+if [[ "$report_exit" -ne 0 ]]; then
+  if [[ "$report_exit" -eq 124 ]]; then
+    write_fallback_log "report_timeout" "$output"
+  else
+    write_fallback_log "report_failed" "$output"
+  fi
   notify_local
   exit 0
 fi

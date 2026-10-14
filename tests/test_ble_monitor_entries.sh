@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/scripts" "$TMP/logs" "$TMP/bin"
-cp "$ROOT"/scripts/{start_arrive_monitor,start_leave_monitor,ensure_workday_monitor}.sh "$TMP/scripts/"
+cp "$ROOT"/scripts/{start_arrive_monitor,start_leave_monitor,ensure_workday_monitor,stop_mismatched_presence_monitor}.sh "$TMP/scripts/"
 printf '#!/bin/bash\nexit 1\n' > "$TMP/scripts/is_skip_date.sh"
 printf '#!/bin/bash\nexit 0\n' > "$TMP/scripts/cleanup_logs.sh"
 printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$CALLS"\n' > "$TMP/bin/open"
@@ -64,6 +64,56 @@ for entry in start_arrive_monitor start_leave_monitor ensure_workday_monitor; do
   [[ ! -s "$CALLS" ]]
 done
 printf 'PASS 8 同事件阻擋／跨事件放行組合；隔日解除；下班既有啟動寬限\n'
+
+# 前一天 leave monitor 不得阻擋今天 arrive；只終止可辨識的相反模式程序。
+cat > "$TMP/bin/pgrep" <<'SH'
+#!/bin/bash
+[[ -e "$STOPPED_FLAG" ]] && exit 1
+printf '%s\n' 4242
+SH
+cat > "$TMP/bin/ps" <<'SH'
+#!/bin/bash
+printf '%s\n' '/tmp/presence-native --monitor --stop-after-leave'
+SH
+cat > "$TMP/bin/kill" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$KILL_CALLS"
+touch "$STOPPED_FLAG"
+SH
+chmod +x "$TMP/bin/pgrep" "$TMP/bin/ps" "$TMP/bin/kill"
+: > "$TMP/kill-calls"
+rm -f "$TMP/stopped"
+printf '{"date":"2026-10-13","didArrive":false,"didLeave":false}\n' > "$TMP/logs/presence_state.json"
+: > "$CALLS"
+PRESENCE_PGREP_BIN="$TMP/bin/pgrep" PRESENCE_PS_BIN="$TMP/bin/ps" PRESENCE_KILL_BIN="$TMP/bin/kill" \
+  KILL_CALLS="$TMP/kill-calls" STOPPED_FLAG="$TMP/stopped" CURRENT_MINUTES=572 \
+  bash "$TMP/scripts/start_arrive_monitor.sh" > "$TMP/output"
+grep -q -- '-TERM 4242' "$TMP/kill-calls"
+grep -q 'actual=leave expected=arrive' "$TMP/output"
+grep -q -- '--stop-after-arrive' "$CALLS"
+
+# 同模式程序與無法辨識的程序都不得被誤殺。
+: > "$TMP/kill-calls"
+rm -f "$TMP/stopped"
+cat > "$TMP/bin/ps" <<'SH'
+#!/bin/bash
+printf '%s\n' '/tmp/presence-native --monitor --stop-after-arrive'
+SH
+PRESENCE_PGREP_BIN="$TMP/bin/pgrep" PRESENCE_PS_BIN="$TMP/bin/ps" PRESENCE_KILL_BIN="$TMP/bin/kill" KILL_CALLS="$TMP/kill-calls" STOPPED_FLAG="$TMP/stopped" \
+  bash "$TMP/scripts/stop_mismatched_presence_monitor.sh" arrive
+[[ ! -s "$TMP/kill-calls" ]]
+cat > "$TMP/bin/ps" <<'SH'
+#!/bin/bash
+printf '%s\n' '/tmp/presence-native --monitor'
+SH
+PRESENCE_PGREP_BIN="$TMP/bin/pgrep" PRESENCE_PS_BIN="$TMP/bin/ps" PRESENCE_KILL_BIN="$TMP/bin/kill" KILL_CALLS="$TMP/kill-calls" STOPPED_FLAG="$TMP/stopped" \
+  bash "$TMP/scripts/stop_mismatched_presence_monitor.sh" arrive
+[[ ! -s "$TMP/kill-calls" ]]
+printf 'PASS stale opposite-mode monitor cleanup；same/unknown mode 保留\n'
+
+# 還原後續容量案例的「沒有既有 monitor」前提。
+printf '#!/bin/bash\nexit 1\n' > "$TMP/bin/pgrep"
+chmod +x "$TMP/bin/pgrep"
 
 # 兩個直接入口都檢查容量；guard、App 與程序控制全程為 mock。
 cat > "$TMP/scripts/capacity_mock.sh" <<'SH'

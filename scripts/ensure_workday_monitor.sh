@@ -15,6 +15,18 @@ PRESENCE_PGREP_BIN="${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}"
 PRESENCE_PKILL_BIN="${PRESENCE_PKILL_BIN:-/usr/bin/pkill}"
 CAPACITY_GUARD_SCRIPT="${CAPACITY_GUARD_SCRIPT:-$PROJECT_DIR/scripts/cleanup_logs.sh}"
 
+arrive_hour="${ARRIVE_START%:*}"
+arrive_minute="${ARRIVE_START#*:}"
+arrive_start_minutes=$((10#$arrive_hour * 60 + 10#$arrive_minute))
+
+arrive_cutoff_hour="${ARRIVE_CUTOFF%:*}"
+arrive_cutoff_minute="${ARRIVE_CUTOFF#*:}"
+arrive_cutoff_minutes=$((10#$arrive_cutoff_hour * 60 + 10#$arrive_cutoff_minute))
+
+checkout_hour="${CHECKOUT_START%:*}"
+checkout_minute="${CHECKOUT_START#*:}"
+checkout_start_minutes=$((10#$checkout_hour * 60 + 10#$checkout_minute))
+
 mkdir -p "$LOG_DIR"
 
 timestamp() {
@@ -40,6 +52,19 @@ if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   exit 0
 fi
 
+if [[ "$CURRENT_MINUTES" -lt "$checkout_start_minutes" ]]; then
+  expected_monitor_mode="arrive"
+else
+  expected_monitor_mode="leave"
+fi
+stale_cleanup="$(
+  PRESENCE_PGREP_BIN="$PRESENCE_PGREP_BIN" \
+  PRESENCE_KILL_BIN="${PRESENCE_KILL_BIN:-/bin/kill}" \
+  PRESENCE_PS_BIN="${PRESENCE_PS_BIN:-/bin/ps}" \
+    bash "$PROJECT_DIR/scripts/stop_mismatched_presence_monitor.sh" "$expected_monitor_mode"
+)"
+[[ -z "$stale_cleanup" ]] || log_line "$stale_cleanup"
+
 capacity_status=0
 if "$PRESENCE_PGREP_BIN" -x presence-native >/dev/null 2>&1; then
   capacity_output="$(bash "$CAPACITY_GUARD_SCRIPT" 2>&1)" || capacity_status=$?
@@ -59,18 +84,6 @@ if [[ "$capacity_status" -ne 0 ]]; then
   log_line "skip capacity_guard status=$capacity_status detail=$capacity_detail"
   exit 0
 fi
-
-arrive_hour="${ARRIVE_START%:*}"
-arrive_minute="${ARRIVE_START#*:}"
-arrive_start_minutes=$((10#$arrive_hour * 60 + 10#$arrive_minute))
-
-arrive_cutoff_hour="${ARRIVE_CUTOFF%:*}"
-arrive_cutoff_minute="${ARRIVE_CUTOFF#*:}"
-arrive_cutoff_minutes=$((10#$arrive_cutoff_hour * 60 + 10#$arrive_cutoff_minute))
-
-checkout_hour="${CHECKOUT_START%:*}"
-checkout_minute="${CHECKOUT_START#*:}"
-checkout_start_minutes=$((10#$checkout_hour * 60 + 10#$checkout_minute))
 
 if [[ "$CURRENT_MINUTES" -lt "$arrive_start_minutes" ]]; then
   log_line "skip before_arrive_start current=$CURRENT_MINUTES start=$arrive_start_minutes"

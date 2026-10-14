@@ -28,6 +28,9 @@ if [[ ! -x "$NATIVE_BIN" ]]; then
   exit 1
 fi
 
+stale_cleanup="$(bash "$PROJECT_DIR/scripts/stop_mismatched_presence_monitor.sh" leave)"
+[[ -z "$stale_cleanup" ]] || log_line "$stale_cleanup"
+
 if /usr/bin/pgrep -x presence-native >/dev/null 2>&1; then
   log_line "skip already_running"
   exit 0
