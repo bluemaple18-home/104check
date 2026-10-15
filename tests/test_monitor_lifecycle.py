@@ -206,6 +206,8 @@ with (root / 'calls').open('a') as f:
 if kind in ('open', 'pkill'):
     sys.exit(0 if kind == 'open' else 99)
 if kind == 'pgrep':
+    if s.get('pgrep_sleep'):
+        time.sleep(s['pgrep_sleep'])
     s['queries'] = s.get('queries', 0) + 1
     path.write_text(json.dumps(s))
     status = s.get('pgrep_error', 0) if s['queries'] >= s.get('error_at', 1) else 0
@@ -239,6 +241,15 @@ print(birth + ' ' + ' '.join(s['argv']))
 ''')
         for name in ('pgrep', 'ps', 'argv', 'kill', 'open', 'pkill'):
             (self.root / 'bin' / name).symlink_to(mock)
+        # 正向切換矩陣用輕量的 shell pgrep，避免 Python fixture 啟動與 JSON I/O
+        # 偶發吃掉產品固定的 2 秒外部命令期限；逾時失敗另由負向案例驗證。
+        executable(self.root / 'bin/pgrep-fast', '''#!/bin/bash
+printf 'pgrep %s\\n' "$*" >> "$MOCK_CALLS"
+while IFS= read -r call; do
+    [[ "$call" == 'kill -TERM 4242' ]] && exit 1
+done < "$MOCK_CALLS"
+printf '4242\\n'
+''')
         self.env = dict(os.environ, HOME=str(self.root / 'home'), MOCK_ROOT=str(self.root),
                         MOCK_CALLS=str(self.root / 'calls'), TODAY='2026-10-15', WEEKDAY='4',
                         CURRENT_MINUTES='572', PATH=str(self.root / 'bin') + ':' + os.environ['PATH'],
@@ -330,16 +341,25 @@ print(birth + ' ' + ' '.join(s['argv']))
                         logs = b''.join(p.read_bytes() for p in (self.root / 'logs').glob('*.log'))
                         self.assertIn(b'pgrep_failed', result.stdout + logs)
 
+        # 可控超時只驗證 fail closed，不讓正向矩陣依賴重型 Python mock 的排程耗時。
+        result, calls, _ = self.run_mock([], entry='start_arrive_monitor', pgrep_sleep=3)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(b'pgrep_failed', result.stdout)
+        self.assertNotIn('open ', calls)
+        self.assertNotIn('guard', calls)
+
     def test_entry_opposite_success_and_signal_rejection(self):
-        for expected, opposite in (('arrive', 'leave'), ('leave', 'arrive')):
-            argv = [str(self.native), '--monitor', '--stop-after-' + opposite]
-            for entry in ('start_' + expected + '_monitor', 'run_' + expected + '_monitor_once', 'ensure_workday_monitor'):
-                for denied in (False, True):
-                    with self.subTest(entry=entry, denied=denied):
-                        result, calls, _ = self.run_mock(argv, expected, entry, signal_failure=denied)
-                        self.assertEqual(result.returncode == 0, not denied, result.stdout)
-                        self.assertEqual('open ' in calls, not denied, calls)
-                        self.assertIn('kill -TERM 4242', calls)
+        # 此矩陣只量測切換語意；產品的 pgrep timeout 交由負向案例單獨驗證。
+        with mock.patch.dict(self.env, PRESENCE_PGREP_BIN=str(self.root / 'bin/pgrep-fast')):
+            for expected, opposite in (('arrive', 'leave'), ('leave', 'arrive')):
+                argv = [str(self.native), '--monitor', '--stop-after-' + opposite]
+                for entry in ('start_' + expected + '_monitor', 'run_' + expected + '_monitor_once', 'ensure_workday_monitor'):
+                    for denied in (False, True):
+                        with self.subTest(entry=entry, denied=denied):
+                            result, calls, _ = self.run_mock(argv, expected, entry, signal_failure=denied)
+                            self.assertEqual(result.returncode == 0, not denied, result.stdout)
+                            self.assertEqual('open ' in calls, not denied, calls)
+                            self.assertIn('kill -TERM 4242', calls)
 
     def test_existing_same_and_unknown_block_replacement(self):
         for flags in (['--stop-after-arrive'], []):
