@@ -31,9 +31,15 @@ fi
 stale_cleanup="$(bash "$PROJECT_DIR/scripts/stop_mismatched_presence_monitor.sh" leave)"
 [[ -z "$stale_cleanup" ]] || log_line "$stale_cleanup"
 
-if /usr/bin/pgrep -x presence-native >/dev/null 2>&1; then
+pgrep_status=0
+"${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}" -x presence-native >/dev/null 2>&1 || pgrep_status=$?
+if [[ "$pgrep_status" -eq 0 ]]; then
   log_line "skip already_running"
   exit 0
+fi
+if [[ "$pgrep_status" -ne 1 ]]; then
+  log_line "pgrep_failed status=$pgrep_status"
+  exit "$pgrep_status"
 fi
 
 log_line "start launchd_triggered_leave_monitor"

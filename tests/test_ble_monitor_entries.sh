@@ -73,14 +73,23 @@ printf '%s\n' 4242
 SH
 cat > "$TMP/bin/ps" <<'SH'
 #!/bin/bash
-printf '%s\n' '/tmp/presence-native --monitor --stop-after-leave'
+[[ -e "$STOPPED_FLAG" ]] && exit 1
+printf 'Thu Oct 15 09:00:00 2026 %s --monitor --stop-after-leave\n' "$MOCK_NATIVE"
+SH
+cat > "$TMP/bin/argv" <<'SH'
+#!/bin/bash
+/usr/bin/python3 - "$MOCK_NATIVE" <<'PY'
+import json, sys
+print(json.dumps({'executable': sys.argv[1], 'argv': [sys.argv[1], '--monitor', '--stop-after-leave']}))
+PY
 SH
 cat > "$TMP/bin/kill" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$KILL_CALLS"
 touch "$STOPPED_FLAG"
 SH
-chmod +x "$TMP/bin/pgrep" "$TMP/bin/ps" "$TMP/bin/kill"
+chmod +x "$TMP/bin/pgrep" "$TMP/bin/ps" "$TMP/bin/argv" "$TMP/bin/kill"
+export MOCK_NATIVE="$TMP/PresenceNative.app/Contents/MacOS/presence-native" PRESENCE_ARGV_BIN="$TMP/bin/argv"
 : > "$TMP/kill-calls"
 rm -f "$TMP/stopped"
 printf '{"date":"2026-10-13","didArrive":false,"didLeave":false}\n' > "$TMP/logs/presence_state.json"
@@ -97,14 +106,28 @@ grep -q -- '--stop-after-arrive' "$CALLS"
 rm -f "$TMP/stopped"
 cat > "$TMP/bin/ps" <<'SH'
 #!/bin/bash
-printf '%s\n' '/tmp/presence-native --monitor --stop-after-arrive'
+printf 'Thu Oct 15 09:00:00 2026 %s --monitor --stop-after-arrive\n' "$MOCK_NATIVE"
+SH
+cat > "$TMP/bin/argv" <<'SH'
+#!/bin/bash
+/usr/bin/python3 - "$MOCK_NATIVE" <<'PY'
+import json, sys
+print(json.dumps({'executable': sys.argv[1], 'argv': [sys.argv[1], '--monitor', '--stop-after-arrive']}))
+PY
 SH
 PRESENCE_PGREP_BIN="$TMP/bin/pgrep" PRESENCE_PS_BIN="$TMP/bin/ps" PRESENCE_KILL_BIN="$TMP/bin/kill" KILL_CALLS="$TMP/kill-calls" STOPPED_FLAG="$TMP/stopped" \
   bash "$TMP/scripts/stop_mismatched_presence_monitor.sh" arrive
 [[ ! -s "$TMP/kill-calls" ]]
 cat > "$TMP/bin/ps" <<'SH'
 #!/bin/bash
-printf '%s\n' '/tmp/presence-native --monitor'
+printf 'Thu Oct 15 09:00:00 2026 %s --monitor\n' "$MOCK_NATIVE"
+SH
+cat > "$TMP/bin/argv" <<'SH'
+#!/bin/bash
+/usr/bin/python3 - "$MOCK_NATIVE" <<'PY'
+import json, sys
+print(json.dumps({'executable': sys.argv[1], 'argv': [sys.argv[1], '--monitor']}))
+PY
 SH
 PRESENCE_PGREP_BIN="$TMP/bin/pgrep" PRESENCE_PS_BIN="$TMP/bin/ps" PRESENCE_KILL_BIN="$TMP/bin/kill" KILL_CALLS="$TMP/kill-calls" STOPPED_FLAG="$TMP/stopped" \
   bash "$TMP/scripts/stop_mismatched_presence_monitor.sh" arrive

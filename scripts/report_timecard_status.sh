@@ -98,6 +98,66 @@ with open(path, "a", encoding="utf-8") as file:
 PY
 }
 
+# report 上限為設定秒數 + TERM 2 秒 + drain 1 秒；local 上限為 2+2+1 秒。
+# 兩段共用同一有界 seam，整條通知等待上限為 report 秒數 + 8 秒（另加啟動／記錄成本）。
+run_bounded_notification() {
+  /usr/bin/python3 - "$@" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+import time
+
+seconds, label = int(sys.argv[1]), sys.argv[2]
+try:
+    process = subprocess.Popen(sys.argv[3:], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=True)
+except OSError as exc:
+    print(f"{label}_spawn_failed {exc}")
+    raise SystemExit(1)
+
+def signal_group(sig):
+    try:
+        os.killpg(process.pid, sig)
+    except ProcessLookupError:
+        print(f"{label}_group_vanished signal={sig}")
+    except OSError as exc:
+        print(f"{label}_group_signal_failed signal={sig} error={exc}")
+
+output = b""
+try:
+    output, _ = process.communicate(timeout=seconds)
+except subprocess.TimeoutExpired as exc:
+    output = exc.output or b""
+    term_deadline = time.monotonic() + 2
+    signal_group(signal.SIGTERM)
+    try:
+        output, _ = process.communicate(timeout=max(.001, term_deadline - time.monotonic()))
+    except subprocess.TimeoutExpired as exc:
+        output = exc.output or output
+    # leader／EOF 都不能證明 group 已清空；同群組不持 pipe 的 child 也要 KILL。
+    time.sleep(max(0, term_deadline - time.monotonic()))
+    drain_deadline = time.monotonic() + 1
+    signal_group(signal.SIGKILL)
+    try:
+        output, _ = process.communicate(timeout=max(.001, drain_deadline - time.monotonic()))
+    except subprocess.TimeoutExpired as exc:
+        output = exc.output or output
+        print(f"{label}_drain_incomplete")
+    finally:
+        # 脫群持 pipe 或無 signal 權限時不再等待；不宣稱脫群全樹已回收。
+        if process.stdout is not None:
+            process.stdout.close()
+    sys.stdout.write((output or b"").decode("utf-8", errors="replace"))
+    print(f"\n{label}_timeout seconds={seconds} escaped_descendants_unverified")
+    raise SystemExit(124)
+
+sys.stdout.write((output or b"").decode("utf-8", errors="replace"))
+# 子命令本身 exit 124 仍屬失敗，不冒充 supervisor 的 timeout。
+raise SystemExit(0 if process.returncode == 0 else 1)
+PY
+}
+
 notify_local() {
   local title="104check ${EVENT} ${STATUS}"
   local message="${REASON:-$DETAIL}"
@@ -109,7 +169,7 @@ notify_local() {
     message="$STATUS"
   fi
 
-  "$notify_bin" \
+  run_bounded_notification 2 local_notify "$notify_bin" \
     -e 'display notification "'"${message//\"/\\\"}"'" with title "'"${title//\"/\\\"}"'"' \
     >/dev/null 2>&1 || true
 }
@@ -126,47 +186,13 @@ fi
 
 set +e
 output="$(
-  /usr/bin/python3 - "$TIMECARD_REPORT_TIMEOUT_SECONDS" "$TIMECARD_REPORT_BIN" \
+  run_bounded_notification "$TIMECARD_REPORT_TIMEOUT_SECONDS" report "$TIMECARD_REPORT_BIN" \
     --source "$SOURCE" \
     --event "$EVENT" \
     --status "$STATUS" \
     --time "$DISPLAY_TIME" \
     --reason "$REASON" \
-    --detail "$DETAIL" <<'PY'
-import os
-import signal
-import subprocess
-import sys
-
-timeout_seconds = int(sys.argv[1])
-command = sys.argv[2:]
-process = subprocess.Popen(
-    command,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.STDOUT,
-    text=True,
-    start_new_session=True,
-)
-try:
-    output, _ = process.communicate(timeout=timeout_seconds)
-except subprocess.TimeoutExpired as exc:
-    os.killpg(process.pid, signal.SIGTERM)
-    try:
-        output, _ = process.communicate(timeout=2)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        output, _ = process.communicate()
-    if not output:
-        output = exc.stdout or ""
-    if isinstance(output, bytes):
-        output = output.decode("utf-8", errors="replace")
-    sys.stdout.write(output)
-    sys.stdout.write(f"\nreport_timeout seconds={timeout_seconds}\n")
-    raise SystemExit(124)
-
-sys.stdout.write(output or "")
-raise SystemExit(process.returncode)
-PY
+    --detail "$DETAIL"
 )"
 report_exit="$?"
 set -e

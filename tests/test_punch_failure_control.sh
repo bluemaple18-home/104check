@@ -9,6 +9,8 @@ trap 'rc=$?; rm -rf "$TMP_DIR"; exit "$rc"' EXIT
 
 PROJECT_DIR="$TMP_DIR/project"
 BIN_DIR="$TMP_DIR/bin"
+# 入口 helper 使用絕對路徑預設，不能只靠 PATH 隔離程序查詢／終止。
+export PRESENCE_PGREP_BIN="$BIN_DIR/pgrep" PRESENCE_PKILL_BIN="$BIN_DIR/pkill"
 mkdir -p "$PROJECT_DIR/scripts" "$PROJECT_DIR/logs" "$PROJECT_DIR/config" "$BIN_DIR"
 
 cp "$ROOT_DIR/scripts/punch_104_chrome.sh" "$PROJECT_DIR/scripts/"

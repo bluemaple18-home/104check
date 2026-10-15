@@ -66,7 +66,13 @@ stale_cleanup="$(
 [[ -z "$stale_cleanup" ]] || log_line "$stale_cleanup"
 
 capacity_status=0
-if "$PRESENCE_PGREP_BIN" -x presence-native >/dev/null 2>&1; then
+pgrep_status=0
+"$PRESENCE_PGREP_BIN" -x presence-native >/dev/null 2>&1 || pgrep_status=$?
+if [[ "$pgrep_status" -ne 0 && "$pgrep_status" -ne 1 ]]; then
+  log_line "pgrep_failed status=$pgrep_status"
+  exit "$pgrep_status"
+fi
+if [[ "$pgrep_status" -eq 0 ]]; then
   capacity_output="$(bash "$CAPACITY_GUARD_SCRIPT" 2>&1)" || capacity_status=$?
   if [[ "$capacity_status" -ne 0 ]]; then
     capacity_detail="$(printf '%s\n' "$capacity_output" | tail -n 1)"

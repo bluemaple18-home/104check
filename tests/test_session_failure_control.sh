@@ -171,7 +171,8 @@ run_report_timeout_case() {
 
   cat >"$sleeper" <<'SH'
 #!/usr/bin/env bash
-sleep 30
+printf '%s\n' "$$" > "$REPORT_PID_CAPTURE"
+exec sleep 30
 SH
   cat >"$local_notify" <<'SH'
 #!/usr/bin/env bash
@@ -185,6 +186,7 @@ SH
     TIMECARD_REPORT_BIN="$sleeper" \
     TIMECARD_REPORT_TIMEOUT_SECONDS=1 \
     TIMECARD_LOCAL_NOTIFY_BIN="$local_notify" \
+    REPORT_PID_CAPTURE="$TMP_DIR/report-timeout.pid" \
     LOCAL_NOTIFY_CAPTURE="$notify_capture" \
     bash "$PROJECT_DIR/scripts/report_timecard_status.sh" \
       --source test --event arrive --status failure --reason timeout_test --detail blocked \
@@ -199,7 +201,22 @@ assert record["notify_status"] == "report_timeout", record
 assert "report_timeout seconds=1" in record["output"], record
 PY
   [[ -s "$notify_capture" ]]
-  ! pgrep -f "$sleeper" >/dev/null 2>&1
+  # 僅檢查自建 PID；不把 pgrep 的權限／查詢錯誤當成程序已消失。
+  /usr/bin/python3 - "$TMP_DIR/report-timeout.pid" <<'PY'
+import os
+import sys
+import time
+
+pid = int(open(sys.argv[1]).read())
+for _ in range(40):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        break
+    time.sleep(.05)
+else:
+    raise AssertionError(f"自建 report 未退出 pid={pid}")
+PY
 }
 
 run_report_timeout_case

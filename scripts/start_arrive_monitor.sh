@@ -69,9 +69,15 @@ fi
 
 bash "$PROJECT_DIR/scripts/stop_mismatched_presence_monitor.sh" arrive
 
-if "${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}" -x presence-native >/dev/null 2>&1; then
+pgrep_status=0
+"${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}" -x presence-native >/dev/null 2>&1 || pgrep_status=$?
+if [[ "$pgrep_status" -eq 0 ]]; then
   printf 'arrive_monitor_already_running target=%s\n' "$TARGET"
   exit 0
+fi
+if [[ "$pgrep_status" -ne 1 ]]; then
+  printf 'pgrep_failed status=%s\n' "$pgrep_status" >&2
+  exit "$pgrep_status"
 fi
 
 if [[ -f "$STATE_PATH" ]] && /usr/bin/python3 - "$STATE_PATH" "$TODAY" <<'PY'
