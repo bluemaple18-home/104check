@@ -115,7 +115,9 @@ TIMECARD_REPORT_BIN="${TIMECARD_REPORT_BIN:-$NEWCLAWD_DIR/scripts/send_timecard_
   --detail "$DETAIL"
 ```
 
-如果 `TIMECARD_REPORT_BIN` 不存在或執行失敗，104check 只寫本地 fallback log：`logs/timecard_notify.jsonl`。通知失敗不會改寫打卡結果。
+如果 `TIMECARD_REPORT_BIN` 不存在、執行失敗或逾時，104check 會寫入 `logs/timecard_notify.jsonl` 並嘗試有界的本機通知。報告預設等候30秒，TERM寬限與最後讀取共3秒，本機通知最多再等5秒；整段子程序等待至多為設定秒數加8秒，另加啟動、檔案記錄與排程成本。通知失敗不會改寫打卡結果。
+
+逾時會回收原通知程序群組；脫離群組的子程序不保證已終止，會留下 `escaped_descendants_unverified` 診斷，但不再無限等待其 pipe。
 
 ## 正式流程
 
@@ -186,6 +188,8 @@ bash scripts/start_leave_monitor.sh
 - 打卡結果仍交給 new clawd 回報。
 
 下班也使用同一套完成判定：打卡腳本成功結束後，才會標記 `didLeave=true` 並停止監測。
+
+啟動入口只清理本專案執行檔、argv模式及出生身份可確認的相反模式 monitor；同模式、未知與其他 checkout 的程序會保留。送出TERM後須確認退出才算清理成功，查詢或終止失敗會阻擋後續啟動。macOS 裸PID的身份檢查與signal不是原子操作，仍有最後一刻重用的競態限制。
 
 18:00 下班偵測由 macOS LaunchAgent 在平日自動啟動：
 
