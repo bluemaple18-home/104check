@@ -458,6 +458,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         process.standardError = stderrPipe
         var environment = ProcessInfo.processInfo.environment
         environment.merge([
+            "TIMECARD_AUTOMATIC": "true",
             "TIMECARD_EVENT": event,
             "TIMECARD_TIMESTAMP": formatter.string(from: clock())
         ]) { _, new in new }
@@ -603,6 +604,20 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         let url = URL(fileURLWithPath: statePath)
         let directory = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // 子命令可能先落盤保護再遭 SIGKILL；不得以 scanner 舊快取清除同日保護。
+        if let data = try? Data(contentsOf: url),
+           let disk = try? JSONDecoder().decode(AgentState.self, from: data), disk.date == state.date {
+            if disk.punchOutcomeUnknownArrive == true {
+                state.recordPunchOutcomeUnknown(event: "arrive", at: disk.punchOutcomeUnknownArriveAt ?? formatter.string(from: clock()))
+            }
+            if disk.punchOutcomeUnknownLeave == true {
+                state.recordPunchOutcomeUnknown(event: "leave", at: disk.punchOutcomeUnknownLeaveAt ?? formatter.string(from: clock()))
+            }
+            if let reason = disk.automationBlockedReason, !reason.isEmpty {
+                state.automationBlockedReason = reason
+                state.automationBlockedAt = disk.automationBlockedAt
+            }
+        }
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: url)
         }

@@ -19,7 +19,7 @@ final class Fixture {
         let initial = AgentState(date: "2026-10-13", didArrive: arrived, didLeave: false, lastSeenAt: lastSeen)
         try JSONEncoder().encode(initial).write(to: stateURL)
         // 命令僅寫測試 state 旁的計數檔，記錄實際 Process 傳入的事件。
-        try "#!/bin/bash\nprintf '%s\\n' \"$TIMECARD_EVENT\" >> \"${TIMECARD_STATE_PATH}.calls\"\nexit \(exitCode)\n".write(to: commandURL, atomically: true, encoding: .utf8)
+        try "#!/bin/bash\n[[ \"$TIMECARD_AUTOMATIC\" == true ]] || exit 99\nprintf '%s\\n' \"$TIMECARD_EVENT\" >> \"${TIMECARD_STATE_PATH}.calls\"\nexit \(exitCode)\n".write(to: commandURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: commandURL.path)
     }
     func scanner(threshold: Int = -127) -> BluetoothScanner {
@@ -37,6 +37,32 @@ final class Fixture {
     func at(_ time: String) { now = iso.date(from: "2026-10-13T\(time)+08:00")! }
 }
 do {
+    // 子命令已落盤 unknown 後遭 SIGKILL，Native 不得用舊快取覆蓋保護。
+    for event in ["arrive", "leave"] {
+        let f = try Fixture("killed-child-\(event)", arrived: event == "leave", lastSeen: "2026-10-13T09:55:00Z")
+        let field = event == "arrive" ? "punchOutcomeUnknownArrive" : "punchOutcomeUnknownLeave"
+        let script = """
+        #!/bin/bash
+        printf '%s\\n' "$TIMECARD_EVENT" >> "${TIMECARD_STATE_PATH}.calls"
+        /usr/bin/python3 - "$TIMECARD_STATE_PATH" <<'PY'
+        import json, sys
+        p=sys.argv[1]
+        s=json.load(open(p));s['\(field)']=True
+        with open(p,'w') as h: json.dump(s,h)
+        PY
+        kill -KILL "$$"
+        """
+        try script.write(to: f.commandURL, atomically: true, encoding: .utf8)
+        if event == "leave" { f.at("18:00:00") }
+        let scanner = f.scanner()
+        if event == "arrive" { scanner.receive(f.event()) } else { scanner.evaluateDeparture() }
+        let persisted = try f.state()
+        check(event == "arrive" ? persisted.punchOutcomeUnknownArrive == true : persisted.punchOutcomeUnknownLeave == true, "SIGKILL 子命令的 \(event) unknown 必須保留")
+        f.now.addTimeInterval(300)
+        if event == "arrive" { scanner.receive(f.event()); f.scanner().receive(f.event()) }
+        else { scanner.evaluateDeparture(); f.scanner().evaluateDeparture() }
+        check(f.calls() == 1, "SIGKILL 後同 scanner／重建都不得重送 \(event)")
+    }
     let f = try Fixture("arrive")
     let s = f.scanner()
     s.receive(f.event(name: "Other")); s.receive(f.event(127)); s.receive(f.event(-128))
