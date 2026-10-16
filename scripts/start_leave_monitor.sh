@@ -40,6 +40,8 @@ if state.get("date") == today:
     reason = state.get("automationBlockedReason")
     if not reason and state.get("punchOutcomeUnknownLeave") is True:
         reason = "punch_outcome_unknown"
+    if not reason and state.get("didLeave") is True:
+        reason = "already_completed"
     print(str(reason or ""))
 PY
   fi

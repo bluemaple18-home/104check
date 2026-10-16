@@ -64,6 +64,13 @@ for entry in start_arrive_monitor start_leave_monitor ensure_workday_monitor; do
   [[ ! -s "$CALLS" ]]
 done
 printf 'PASS 8 同事件阻擋／跨事件放行組合；隔日解除；下班既有啟動寬限\n'
+printf '{"date":"2026-10-13","didArrive":true,"didLeave":true}\n' > "$TMP/logs/presence_state.json"
+cp "$TMP/logs/presence_state.json" "$TMP/completed-before.json"
+: > "$CALLS"
+bash "$TMP/scripts/start_leave_monitor.sh" > "$TMP/output"
+[[ ! -s "$CALLS" ]]
+cmp "$TMP/completed-before.json" "$TMP/logs/presence_state.json"
+grep -q 'already_completed' "$TMP/output"
 
 # 前一天 leave monitor 不得阻擋今天 arrive；只終止可辨識的相反模式程序。
 cat > "$TMP/bin/pgrep" <<'SH'
