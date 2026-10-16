@@ -14,6 +14,7 @@ export PRESENCE_PGREP_BIN="$BIN_DIR/pgrep" PRESENCE_PKILL_BIN="$BIN_DIR/pkill"
 mkdir -p "$PROJECT_DIR/scripts" "$PROJECT_DIR/logs" "$PROJECT_DIR/config" "$BIN_DIR"
 
 cp "$ROOT_DIR/scripts/punch_104_chrome.sh" "$PROJECT_DIR/scripts/"
+cp "$ROOT_DIR/scripts/inspect_104_dom.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/report_timecard_status.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/start_arrive_monitor.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/start_leave_monitor.sh" "$PROJECT_DIR/scripts/"
@@ -41,6 +42,10 @@ chmod +x "$BIN_DIR/sleep"
 
 cat >"$BIN_DIR/osascript" <<'SH'
 #!/usr/bin/env bash
+if [[ "$*" == *inspect_104_dom* ]]; then
+  "$0" timecard_104_calendar | /usr/bin/python3 -c 'import json,sys; print(json.dumps({"calendar":json.load(sys.stdin)}))'
+  exit
+fi
 if [[ "$*" == *timecard_104_calendar* ]]; then
   count_file="${OSASCRIPT_COUNTER_FILE:?}"
   calendar_counter="${count_file}.calendar"

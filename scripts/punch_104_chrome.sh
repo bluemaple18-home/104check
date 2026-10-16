@@ -39,8 +39,9 @@ CONFIRM_JS_FILE=""
 CALENDAR_JS_FILE=""
 OSASCRIPT_ERROR_FILE=""
 RESULT_WRITTEN=false
-NOTIFY_ENABLED=true
+NOTIFY_ENABLED="${TIMECARD_NOTIFY_ENABLED:-true}"
 LOCK_HELD=false
+PUNCH_DISPATCHED=false
 CALENDAR_POLL_INTERVAL_SECONDS="${TIMECARD_CALENDAR_POLL_INTERVAL_SECONDS:-1}"
 CALENDAR_POLL_ATTEMPTS="${TIMECARD_CALENDAR_POLL_ATTEMPTS:-20}"
 
@@ -84,7 +85,9 @@ except Exception:
         "raw": confirm_raw[-2000:],
     }
 
-if status == "success":
+if status == "skipped" and reason == "already_recorded":
+    verification = "existing_recorded"
+elif status == "success":
     verification = "calendar_recorded" if "calendar_recorded" in detail else ("ui_confirmation_only" if confirm.get("closed") is True else "ui_click_only")
 else:
     verification = "not_verified"
@@ -186,12 +189,12 @@ PY
 persist_punch_outcome_unknown() {
   local occurred_at="$1"
 
-  python3 - "$STATE_PATH" "$TODAY" "$EVENT" "$occurred_at" <<'PY'
+  python3 - "$STATE_PATH" "$TODAY" "$EVENT" "$occurred_at" "${2:-true}" <<'PY'
 import json
 import os
 import sys
 
-path, today, event, occurred_at = sys.argv[1:]
+path, today, event, occurred_at, unknown = sys.argv[1:]
 payload = {}
 try:
     with open(path, encoding="utf-8") as handle:
@@ -206,8 +209,12 @@ field = {
     "arrive": "punchOutcomeUnknownArrive",
     "leave": "punchOutcomeUnknownLeave",
 }.get(event, "punchOutcomeUnknownManual")
-payload[field] = True
-payload[f"{field}At"] = occurred_at
+if unknown == "true":
+    payload[field] = True
+    payload[f"{field}At"] = occurred_at
+else:
+    payload.pop(field, None)
+    payload.pop(f"{field}At", None)
 
 os.makedirs(os.path.dirname(path), exist_ok=True)
 temporary = f"{path}.tmp"
@@ -260,6 +267,15 @@ cleanup_files() {
 on_exit() {
   local exit_code="$?"
   set +e
+  if [[ "$PUNCH_DISPATCHED" == "true" && "$RESULT_WRITTEN" != "true" ]]; then
+    STATUS="failure"
+    REASON="punch_outcome_unknown"
+    DETAIL="打卡派送後流程中止；保留結果不明保護，禁止自動重送。"
+    RESULT='{"clicked":null,"reason":"punch_outcome_unknown"}'
+    persist_punch_outcome_unknown "$TS"
+    write_result
+    exit_code="$PUNCH_OUTCOME_UNKNOWN_EXIT"
+  fi
   if [[ "$RESULT_WRITTEN" != "true" ]]; then
     write_fallback_result
   fi
@@ -271,6 +287,8 @@ on_exit() {
 }
 
 trap on_exit EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 if ! acquire_punch_lock; then
   STATUS="skipped"
@@ -462,6 +480,25 @@ close_dialog_payload='
 })()
 '
 
+calendar_open_payload='
+(() => {
+  const expected = "__TIMECARD_TODAY__";
+  const visible = (el) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+  };
+  const views = Array.from(document.querySelectorAll(".dailyView")).filter(visible);
+  if (views.length > 1) return;
+  const date = views[0]?.querySelector(".viewDate");
+  if (date && visible(date) && (date.innerText || "").trim().split(/\s/)[0] === expected.replace(/-/g, ".")) return;
+  const rows = Array.from(document.querySelectorAll(".date.today")).filter(visible);
+  const target = rows.length === 1 && rows[0].querySelector(".date-panel-text");
+  // 只開月曆日期，不接觸網路打卡按鈕；完整年月日仍由後續明細驗證。
+  if (target && visible(target) && (target.innerText || "").trim() === String(Number(expected.slice(-2)))) target.click();
+})();
+'
+
 calendar_payload='
 (() => {
   const timePattern = /\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g;
@@ -472,7 +509,7 @@ calendar_payload='
   };
   const row = Array.from(document.querySelectorAll(".date.today")).find(visible);
   const punchPanels = row ? Array.from(row.querySelectorAll(".event-panel.punch")) : [];
-  const times = [...new Set(punchPanels.flatMap((panel) => {
+  const todayTimes = [...new Set(punchPanels.flatMap((panel) => {
     const text = panel.getAttribute("title") || panel.innerText || "";
     return text.match(timePattern) || [];
   }))];
@@ -509,7 +546,7 @@ calendar_payload='
       const leave = clockOut && visible(clockOut) ? (clockOut.innerText || "").trim() : null;
       const empty = emptyDayDates.includes(day) && !items.length;
       const slotsValid = [arrive, leave].every((time) => time === "未打卡" || timePattern.test(time));
-      if ((empty && [arrive, leave].every((time) => time === null || time === "未打卡")) ||
+      if ((empty && !todayTimes.length && [arrive, leave].every((time) => time === "未打卡")) ||
           (!emptyDayDates.includes(day) && times.length && times.every((time) => timePattern.test(time)) && slotsValid &&
            [arrive, leave].every((time) => time === "未打卡" || times.includes(time)))) {
         history = { date: day, times, arrive: arrive === "未打卡" ? null : arrive, leave: leave === "未打卡" ? null : leave };
@@ -519,7 +556,7 @@ calendar_payload='
   return JSON.stringify({
     todayRowReady: Boolean(row),
     todayPunchReady: punchPanels.length > 0,
-    todayTimes: times,
+    todayTimes,
     emptyDayDates,
     history,
     observedAt: new Date().toISOString(),
@@ -534,13 +571,13 @@ CALENDAR_JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_calendar.XXXXXX.js")"
 OSASCRIPT_ERROR_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_osascript.XXXXXX.log")"
 printf '%s' "$js_payload" > "$JS_FILE"
 printf '%s' "$close_dialog_payload" > "$CONFIRM_JS_FILE"
-printf '%s' "$calendar_payload" > "$CALENDAR_JS_FILE"
+printf '%s\n%s' "${calendar_open_payload//__TIMECARD_TODAY__/$TODAY}" "$calendar_payload" > "$CALENDAR_JS_FILE"
 
 calendar_snapshot() {
   local reload="$1"
 
   osascript \
-      -e 'set jsSource to read POSIX file "'"$CALENDAR_JS_FILE"'"' \
+      -e 'set jsSource to read POSIX file "'"$CALENDAR_JS_FILE"'" as «class utf8»' \
       -e 'tell application "Google Chrome"' \
       -e 'repeat with windowIndex from 1 to count of windows' \
       -e 'set w to window windowIndex' \
@@ -572,7 +609,13 @@ calendar_reconciled() {
     [[ "$attempt" -eq 1 && "${confirm_reason:-}" == "punch_completed" ]] && reload=true
     printf '' >"$OSASCRIPT_ERROR_FILE"
     set +e
-    CALENDAR_RESULT="$(calendar_snapshot "$reload" 2>"$OSASCRIPT_ERROR_FILE")"
+    if [[ "${confirm_reason:-}" == "no_confirmation_needed" ]]; then
+      # 原頁面可能保留打卡前快取；另開唯讀明細，不干擾原元件或再次點擊。
+      CALENDAR_RESULT="$(bash "$SCRIPT_DIR/inspect_104_dom.sh" --fresh 2>"$OSASCRIPT_ERROR_FILE" |
+        python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["calendar"]))' 2>>"$OSASCRIPT_ERROR_FILE")"
+    else
+      CALENDAR_RESULT="$(calendar_snapshot "$reload" 2>"$OSASCRIPT_ERROR_FILE")"
+    fi
     calendar_exit="$?"
     set -e
 
@@ -635,12 +678,15 @@ PY
 }
 
 calendar_baseline_ready() {
-  local attempt calendar_exit baseline_valid baseline_ready baseline_times calendar_stderr previous_times="" previous_ready=false
+  local attempt reload calendar_exit baseline_valid baseline_ready baseline_times calendar_stderr previous_times="" previous_ready=false
 
   for ((attempt = 1; attempt <= CALENDAR_POLL_ATTEMPTS; attempt++)); do
+    # 尚未點打卡時先刷新一次，避免跨日常駐頁仍把昨天標成 today。
+    reload=false
+    [[ "$attempt" -eq 1 ]] && reload=true
     printf '' >"$OSASCRIPT_ERROR_FILE"
     set +e
-    BASELINE_RESULT="$(calendar_snapshot false 2>"$OSASCRIPT_ERROR_FILE")"
+    BASELINE_RESULT="$(calendar_snapshot "$reload" 2>"$OSASCRIPT_ERROR_FILE")"
     calendar_exit="$?"
     set -e
     if [[ "$calendar_exit" -ne 0 ]]; then
@@ -701,10 +747,50 @@ if ! calendar_baseline_ready; then
   exit "$PAGE_CONTRACT_BROKEN_EXIT"
 fi
 
+# Native 自動事件只補缺少的欄位；既有紀錄須能在當日完整歷程核對。
+if [[ "${TIMECARD_AUTOMATIC:-false}" == "true" && ( "$EVENT" == "arrive" || "$EVENT" == "leave" ) ]]; then
+  existing_recorded="$(python3 - "$BASELINE_RESULT" "$TODAY" "$EVENT" <<'PY'
+import json
+import re
+import sys
+
+history = json.loads(sys.argv[1]).get("history") or {}
+value = history.get(sys.argv[3])
+print(str(history.get("date") == sys.argv[2] and isinstance(value, str)
+          and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d", value) is not None
+          and value in history.get("times", [])).lower())
+PY
+  )"
+  if [[ "$existing_recorded" == "true" ]]; then
+    STATUS="skipped"
+    REASON="already_recorded"
+    DETAIL="當日完整歷程已核對本事件既有紀錄；未新增打卡。"
+    RESULT='{"clicked":false,"reason":"already_recorded"}'
+    CALENDAR_RESULT="$BASELINE_RESULT"
+    NOTIFY_ENABLED=false
+    write_result
+    exit 0
+  fi
+fi
+
+# 實機去重驗證不可退回真實點擊；既有欄位讀不到就停止。
+if [[ "${TIMECARD_EXISTING_ONLY:-false}" == "true" ]]; then
+  STATUS="failure"
+  REASON="existing_record_required"
+  DETAIL="本輪僅驗證既有紀錄；未證明本事件紀錄，停止且不新增打卡。"
+  RESULT='{"clicked":false,"reason":"existing_record_required"}'
+  NOTIFY_ENABLED=false
+  write_result
+  exit "$PAGE_CONTRACT_BROKEN_EXIT"
+fi
+
+# 在可能點擊前先落盤；即使 SIGKILL 無法執行 trap，也不會失去重送保護。
+PUNCH_DISPATCHED=true
+persist_punch_outcome_unknown "$TS"
 set +e
 RESULT="$(
   osascript \
-    -e 'set jsSource to read POSIX file "'"$JS_FILE"'"' \
+    -e 'set jsSource to read POSIX file "'"$JS_FILE"'" as «class utf8»' \
     -e 'tell application "Google Chrome"' \
     -e 'if (count of windows) = 0 then make new window' \
     -e 'repeat with windowIndex from 1 to count of windows' \
@@ -746,6 +832,8 @@ if [[ "$osascript_exit" -ne 0 ]]; then
     REASON="chrome_javascript_disabled"
     DETAIL='Chrome 壞掉：已關閉「允許 Apple 事件的 JavaScript」。請在 Chrome 開啟後執行 bash scripts/clear_timecard_block.sh；guard 會在下次巡檢恢復。'
     persist_automation_block "$REASON" "$TS"
+    persist_punch_outcome_unknown "$TS" false
+    PUNCH_DISPATCHED=false
     write_fallback_result
     exit "$CHROME_DISABLED_EXIT"
   fi
@@ -764,6 +852,8 @@ import sys
 
 try:
     payload = json.loads(sys.argv[1])
+    if not isinstance(payload, dict) or not isinstance(payload.get("clicked"), bool):
+        raise ValueError("clicked_not_boolean")
 except Exception:
     print("false\tfalse\tinvalid_result_json")
     raise SystemExit
@@ -785,6 +875,8 @@ if [[ "$PRIMARY_REASON" == "login_required" ]]; then
   REASON="login_required"
   DETAIL='104 登入失效：已停止自動打卡。請重新登入後執行 bash scripts/clear_timecard_block.sh；guard 會在下次巡檢恢復。'
   persist_automation_block "$REASON" "$TS"
+  persist_punch_outcome_unknown "$TS" false
+  PUNCH_DISPATCHED=false
   write_result
   exit "$LOGIN_REQUIRED_EXIT"
 fi
@@ -793,6 +885,8 @@ if [[ "$result_clicked" != "true" ]]; then
   REASON="page_contract_broken"
   DETAIL="104 頁面異常：${PRIMARY_REASON:-not_clicked}；已停止自動重試，請人工確認頁面。"
   persist_automation_block "$REASON" "$TS"
+  persist_punch_outcome_unknown "$TS" false
+  PUNCH_DISPATCHED=false
   write_result
   exit "$PAGE_CONTRACT_BROKEN_EXIT"
 fi
@@ -806,7 +900,7 @@ printf '' >"$OSASCRIPT_ERROR_FILE"
 set +e
 CONFIRM_RESULT="$(
   osascript \
-    -e 'set jsSource to read POSIX file "'"$CONFIRM_JS_FILE"'"' \
+    -e 'set jsSource to read POSIX file "'"$CONFIRM_JS_FILE"'" as «class utf8»' \
     -e 'tell application "Google Chrome"' \
     -e 'repeat with windowIndex from 1 to count of windows' \
     -e 'set w to window windowIndex' \
@@ -864,6 +958,8 @@ if [[ "$confirm_phase" != "ready" ]]; then
 fi
 
 if calendar_reconciled; then
+  persist_punch_outcome_unknown "$TS" false
+  PUNCH_DISPATCHED=false
   STATUS="success"
   REASON=""
   DETAIL="clicked=true calendar_recorded=true confirm=${confirm_reason:-closed}"
