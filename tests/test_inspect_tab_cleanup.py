@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 class InspectionCleanupTest(unittest.TestCase):
-    def check_cleanup(self, *, before=False, after=False, active="A", fresh='"101"'):
+    def check_cleanup(self, *, before=False, after=False, active="A", fresh='"101"', stale_tail=False):
         source = (Path(__file__).resolve().parents[1] / "scripts/inspect_104_dom.sh").read_text()
         lines = re.findall(r"^  -e '([^']*)'", source, re.M)
         handler = "\n".join(lines[:lines.index("end closeInspection") + 1])
@@ -29,6 +29,7 @@ set remaining to {{}}
 repeat with candidate in tabs of fixtureWindow
 if (id of candidate as text) is not candidateID then set end of remaining to contents of candidate
 end repeat
+if {str(stale_tail).lower()} then set end of remaining to missing value
 set tabs of fixtureWindow to remaining
 end using terms from
 if {str(after).lower()} then error "close-after-effect" number -1719
@@ -64,6 +65,10 @@ end using terms from
 
     def test_active_inspection_restores_original_tab(self):
         self.assertEqual(self.check_cleanup(active="101"), "ok, 2, 1")
+
+    def test_restoration_stops_before_invalid_closed_tab_tail(self):
+        # 模擬 Chrome 關頁後仍提供舊 count，尾端索引已失效。
+        self.assertEqual(self.check_cleanup(active="101", stale_tail=True), "ok, 3, 1")
 
     def test_id_resolution_failure_can_close_by_owned_marker(self):
         self.assertEqual(self.check_cleanup(fresh="missing value"), "ok, 2, 1")

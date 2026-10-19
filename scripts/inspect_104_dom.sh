@@ -100,7 +100,10 @@ osascript \
   -e 'end try' \
   -e 'if restoreFocus then' \
   -e 'repeat with restoreIndex from 1 to count of tabs of w' \
-  -e 'if (id of tab restoreIndex of w as text) is originalID then set active tab index of w to restoreIndex' \
+  -e 'if (id of tab restoreIndex of w as text) is originalID then' \
+  -e 'set active tab index of w to restoreIndex' \
+  -e 'exit repeat' \
+  -e 'end if' \
   -e 'end repeat' \
   -e 'end if' \
   -e 'return true' \
