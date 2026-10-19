@@ -37,6 +37,14 @@ cat >"$PLIST_PATH" <<PLIST
   <array>
     <dict>
       <key>Weekday</key>
+      <integer>1</integer>
+      <key>Hour</key>
+      <integer>$CHECKIN_HOUR</integer>
+      <key>Minute</key>
+      <integer>$CHECKIN_MINUTE</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key>
       <integer>2</integer>
       <key>Hour</key>
       <integer>$CHECKIN_HOUR</integer>
@@ -62,14 +70,6 @@ cat >"$PLIST_PATH" <<PLIST
     <dict>
       <key>Weekday</key>
       <integer>5</integer>
-      <key>Hour</key>
-      <integer>$CHECKIN_HOUR</integer>
-      <key>Minute</key>
-      <integer>$CHECKIN_MINUTE</integer>
-    </dict>
-    <dict>
-      <key>Weekday</key>
-      <integer>6</integer>
       <key>Hour</key>
       <integer>$CHECKIN_HOUR</integer>
       <key>Minute</key>
