@@ -227,11 +227,14 @@ if kind == 'kill':
         print('mock signal denied', file=sys.stderr); sys.exit(1)
     s.setdefault('signalled', {})[pid] = time.time()
     path.write_text(json.dumps(s)); sys.exit(0)
+# argv 使用剛才成功的 ps 快照；牆鐘到期由下一次 ps 回報程序消失。
+# 正式 sysctl 的 ESRCH 會回傳 None，argv fixture 的 exit 1 則是查詢故障，不能混用。
+if kind == 'argv':
+    time.sleep(s.get('argv_sleep', 0))
+    print(json.dumps({'executable': s['argv'][0], 'argv': s['argv']})); sys.exit(0)
 sent = s.get('signalled', {}).get(pid)
 if pid in s.get('gone', []) or (sent and time.time()-sent >= s.get('delay', 0)):
     sys.exit(1)
-if kind == 'argv':
-    print(json.dumps({'executable': s['argv'][0], 'argv': s['argv']})); sys.exit(0)
 s['snapshots'] = s.get('snapshots', 0) + 1
 path.write_text(json.dumps(s))
 birth = 'Thu Oct 15 09:00:00 2026'
@@ -300,6 +303,14 @@ printf '4242\\n'
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertGreaterEqual(elapsed, .35)
         self.assertIn(b'stopped_mismatched_monitor', result.stdout)
+
+    def test_delayed_exit_between_snapshot_and_argv(self):
+        result, calls, elapsed = self.run_mock(
+            [str(self.native), '--monitor', '--stop-after-leave'], delay=.35, argv_sleep=.4)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertGreaterEqual(elapsed, .35)
+        self.assertIn(b'stopped_mismatched_monitor', result.stdout)
+        self.assertEqual(calls.count('kill -TERM 4242'), 1)
 
     def test_signal_failure_and_vanish_continue(self):
         for vanish in (False, True):
