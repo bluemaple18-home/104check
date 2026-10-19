@@ -87,6 +87,8 @@ except Exception:
 
 if status == "skipped" and reason == "already_recorded":
     verification = "existing_recorded"
+elif status == "skipped" and reason == "automatic_already_completed":
+    verification = "automatic_recorded"
 elif status == "success":
     verification = "calendar_recorded" if "calendar_recorded" in detail else ("ui_confirmation_only" if confirm.get("closed") is True else "ui_click_only")
 else:
@@ -189,12 +191,12 @@ PY
 persist_punch_outcome_unknown() {
   local occurred_at="$1"
 
-  python3 - "$STATE_PATH" "$TODAY" "$EVENT" "$occurred_at" "${2:-true}" <<'PY'
+  python3 - "$STATE_PATH" "$TODAY" "$EVENT" "$occurred_at" "${2:-true}" "${3:-false}" <<'PY'
 import json
 import os
 import sys
 
-path, today, event, occurred_at, unknown = sys.argv[1:]
+path, today, event, occurred_at, unknown, completed = sys.argv[1:]
 payload = {}
 try:
     with open(path, encoding="utf-8") as handle:
@@ -215,6 +217,8 @@ if unknown == "true":
 else:
     payload.pop(field, None)
     payload.pop(f"{field}At", None)
+    if completed == "true" and event in ("arrive", "leave"):
+        payload["didArrive" if event == "arrive" else "didLeave"] = True
 
 os.makedirs(os.path.dirname(path), exist_ok=True)
 temporary = f"{path}.tmp"
@@ -352,6 +356,29 @@ if [[ "$event_outcome_unknown" == "true" ]]; then
   NOTIFY_ENABLED=false
   write_fallback_result
   exit "$PUNCH_OUTCOME_UNKNOWN_EXIT"
+fi
+
+if [[ "${TIMECARD_AUTOMATIC:-false}" == "true" && ( "$EVENT" == "arrive" || "$EVENT" == "leave" ) ]]; then
+  automatic_completed="$(python3 - "$STATE_PATH" "$TODAY" "$EVENT" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        state = json.load(handle)
+    field = "didArrive" if sys.argv[3] == "arrive" else "didLeave"
+    print(str(state.get("date") == sys.argv[2] and state.get(field) is True).lower())
+except (OSError, ValueError):
+    print("false")
+PY
+  )"
+  if [[ "$automatic_completed" == "true" ]]; then
+    STATUS="skipped"
+    REASON="automatic_already_completed"
+    DETAIL="本系統今日已完成此自動事件；不再次打卡。"
+    RESULT='{"clicked":false,"reason":"automatic_already_completed"}'
+    NOTIFY_ENABLED=false
+    write_result
+    exit 0
+  fi
 fi
 
 bash "$PROJECT_DIR/scripts/prepare_chrome_for_timecard.sh" >/dev/null 2>&1 || true
@@ -625,7 +652,7 @@ calendar_reconciled() {
       return 1
     fi
     IFS=$'\t' read -r calendar_valid calendar_recorded < <(
-    python3 - "$BASELINE_RESULT" "$CALENDAR_RESULT" "$RESULT" "$EVENT" "$TODAY" <<'PY'
+    python3 - "$BASELINE_RESULT" "$CALENDAR_RESULT" "$RESULT" "$EVENT" "$TODAY" "${TIMECARD_AUTOMATIC:-false}" <<'PY'
 from collections import Counter
 from datetime import datetime
 import json
@@ -638,6 +665,7 @@ try:
     before = before_payload["history"]
     after = after_payload["history"]
     event, today = sys.argv[4:6]
+    automatic_event = sys.argv[6] == "true" and event in ("arrive", "leave")
     if event not in ("arrive", "leave", "manual") or not before["date"] == after["date"] == today:
         raise ValueError("事件或日期無法確認")
     old, new = Counter(before["times"]), Counter(after["times"])
@@ -650,7 +678,11 @@ try:
             raise ValueError("手動事件無法唯一對應到上下班欄位")
         event = matched[0]
     other = "leave" if event == "arrive" else "arrive"
-    if after[event] != added[0] or before[event] == after[event] or before[other] != after[other]:
+    if automatic_event and before["arrive"] is not None:
+        # 自動事件由 BLE 決定；104 保留首筆上班，追加打卡可能只更新末筆下班。
+        if after["arrive"] != before["arrive"] or after["leave"] != added[0]:
+            raise ValueError("追加紀錄與首筆上班及末筆下班不一致")
+    elif after[event] != added[0] or before[event] == after[event] or before[other] != after[other]:
         raise ValueError("新增紀錄與事件欄位不一致")
     # 不以事件起始 TS 代替點擊；以 104 紀錄提供的秒精度比較，不額外放寬時間窗。
     clicked = datetime.fromisoformat(json.loads(sys.argv[3])["clickedAt"].replace("Z", "+00:00"))
@@ -747,8 +779,8 @@ if ! calendar_baseline_ready; then
   exit "$PAGE_CONTRACT_BROKEN_EXIT"
 fi
 
-# Native 自動事件只補缺少的欄位；既有紀錄須能在當日完整歷程核對。
-if [[ "${TIMECARD_AUTOMATIC:-false}" == "true" && ( "$EVENT" == "arrive" || "$EVENT" == "leave" ) ]]; then
+# 僅供明確禁止新增的唯讀驗證；正常自動事件不因手動紀錄跳過。
+if [[ "${TIMECARD_EXISTING_ONLY:-false}" == "true" && "${TIMECARD_AUTOMATIC:-false}" == "true" && ( "$EVENT" == "arrive" || "$EVENT" == "leave" ) ]]; then
   existing_recorded="$(python3 - "$BASELINE_RESULT" "$TODAY" "$EVENT" <<'PY'
 import json
 import re
@@ -958,7 +990,8 @@ if [[ "$confirm_phase" != "ready" ]]; then
 fi
 
 if calendar_reconciled; then
-  persist_punch_outcome_unknown "$TS" false
+  # 成功完成旗標與解除 unknown 同次原子落盤，避免 Native 尚未回寫就中斷而重打。
+  persist_punch_outcome_unknown "$TS" false "${TIMECARD_AUTOMATIC:-false}"
   PUNCH_DISPATCHED=false
   STATUS="success"
   REASON=""

@@ -94,8 +94,8 @@ const historyTimes = recorded ? (s.afterTimes || [...beforeTimes, newTime]) : be
 const loadingDetail = (s.clockElapsed || 0) < (s.detailLoadingUntil || 0);
 const section = makeElement(beforeTimes.length || recorded ? historyTimes.join(" ") : s.noEmptyMessage ? "上班 未打卡 下班 未打卡" : "本日無打卡資料" + (s.contradictoryTime ? " 09:25:00" : ""));
 const event = s.slotEvent || s.event || "arrive";
-const arriveTime = recorded && (event === "arrive" || event === "both") ? newTime : beforeTimes[0] || "未打卡";
-const leaveTime = recorded && (event === "leave" || event === "both") ? newTime : s.beforeLeave || "未打卡";
+const arriveTime = recorded && (event === "arrive" || event === "both") && !s.keepFirstArrive ? newTime : beforeTimes[0] || "未打卡";
+const leaveTime = recorded && (event === "leave" || event === "both" || s.keepFirstArrive) ? newTime : s.beforeLeave || "未打卡";
 // 真實頁面載入中顯示 - -；另保留欄位尚未掛載的負向案例。
 section.querySelector = (selector) => loadingDetail && s.missingLoadingSlots ? null : selector === ".clockIn .time" ? makeElement(loadingDetail ? "- -" : arriveTime) : selector === ".clockOut .time" ? makeElement(loadingDetail ? "- -" : leaveTime) : null;
 section.querySelectorAll = (selector) => selector === ".timeList .timeItem" && !loadingDetail ? historyTimes.map(time => {
@@ -173,13 +173,14 @@ function runCase(options = {}) {
     const record = JSON.parse(readFileSync(join(temp,"logs","104_punch.jsonl"),"utf8").trim().split("\n").at(-1));
     let nativeState={};
     try { nativeState=JSON.parse(readFileSync(join(temp,"logs","presence_state.json"),"utf8")); } catch (e) { if (e.code!=="ENOENT") throw e; }
-    let retryExit=null,retryClicks=null;
-    if (options.retryAfterAbort) {
+    let retryExit=null,retryClicks=null,retryRecord=null;
+    if (options.retryAfterAbort || options.repeatAfterSuccess) {
       const retry=spawnSync("/bin/bash",[join(temp,"scripts","punch_104_chrome.sh")],{env,encoding:"utf8",timeout:30000});
       assert.ifError(retry.error); retryExit=retry.status;
       retryClicks=JSON.parse(readFileSync(statePath,"utf8")).clicks;
+      retryRecord=JSON.parse(readFileSync(join(temp,"logs","104_punch.jsonl"),"utf8").trim().split("\n").at(-1));
     }
-    return {exit:proc.status,browser,record,stderr:proc.stderr,nativeState,retryExit,retryClicks,notifications:readFileSync(reportCapture,"utf8")};
+    return {exit:proc.status,browser,record,stderr:proc.stderr,nativeState,retryExit,retryClicks,retryRecord,notifications:readFileSync(reportCapture,"utf8")};
   } finally { rmSync(temp,{recursive:true,force:true}); }
 }
 
@@ -327,16 +328,29 @@ for (const event of ["arrive","leave"]) for (const present of [false,true]) test
   assert.equal(r.nativeState.punchOutcomeUnknownArrive,undefined);
   assert.equal(r.nativeState.punchOutcomeUnknownLeave,undefined);
 });
-for (const event of ["arrive","leave"]) test("自動 "+event+" 已有完整紀錄時不重打、不通知", () => {
-  const r=runCase({automatic:true,event,beforeTimes:["09:25:00","09:26:00"],beforeLeave:"09:26:00"});
+for (const event of ["arrive","leave"]) test("手動已有紀錄仍允許首次自動 "+event+"，保留舊歷程並新增一次", () => {
+  const r=runCase({automatic:true,quiet:true,event,repeatAfterSuccess:true,keepFirstArrive:true,beforeTimes:["09:25:00","09:26:00"],beforeLeave:"09:26:00"});
   assert.equal(r.exit,0,JSON.stringify(r));
-  assert.equal(r.browser.clicks,0);
-  assert.equal(r.record.reason,"already_recorded");
-  assert.equal(r.record.verification,"existing_recorded");
+  assert.equal(r.browser.clicks,1);
+  assert.equal(r.record.verification,"calendar_recorded");
+  assert.deepEqual(r.record.calendar.history.times,["09:25:00","09:26:00","09:32:05"]);
+  assert.equal(r.record.calendar.history.arrive,"09:25:00");
+  assert.equal(r.record.calendar.history.leave,"09:32:05");
+  assert.equal(r.nativeState[event === "arrive" ? "didArrive" : "didLeave"],true);
+  assert.equal(r.retryExit,0);
+  assert.equal(r.retryClicks,1);
+  assert.equal(r.retryRecord.reason,"automatic_already_completed");
+  assert.equal(r.retryRecord.result.clicked,false);
   assert.equal(r.notifications,"");
 });
+for (const event of ["arrive","leave"]) test("自動 "+event+" 不接受替換舊紀錄充當新增", () => {
+  const r=runCase({automatic:true,quiet:true,event,keepFirstArrive:true,beforeTimes:["09:25:00","09:26:00"],beforeLeave:"09:26:00",afterTimes:["09:25:00","09:32:05"]});
+  assert.equal(r.exit,24,JSON.stringify(r));
+  assert.equal(r.record.reason,"punch_outcome_unknown");
+  assert.equal(r.nativeState[event === "arrive" ? "didArrive" : "didLeave"],false);
+});
 test("AppleScript UTF-8 保留未打卡中文字串，辨識今日已上班但未下班", () => {
-  const r=runCase({automatic:true,quiet:true});
+  const r=runCase({automatic:true,quiet:true,existingOnly:true});
   assert.equal(r.exit,0,JSON.stringify(r));
   assert.equal(r.browser.clicks,0);
   assert.equal(r.record.verification,"existing_recorded");
