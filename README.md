@@ -24,6 +24,8 @@ python3 scripts/probe_presence.py --watch 30
 
 ## 原生 BLE 掃描
 
+正式 App 使用固定程式簽章憑證，建置前以 `git config --local presence.signingIdentity <憑證的40位SHA-1>` 設定，或傳入 `PRESENCE_SIGNING_IDENTITY`。缺少可用身分即停止，不退回臨時簽章，避免每版內容雜湊改變造成重新授權。憑證及私鑰由本機鑰匙圈管理，不放進儲存庫；首次切換身分仍須完成 macOS 授權，之後須以不同版本驗證授權能否保留。
+
 ```bash
 cd <repo-root>
 swift run presence-native --seconds 30 --all
