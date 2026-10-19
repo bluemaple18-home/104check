@@ -42,6 +42,10 @@ chmod +x "$BIN_DIR/sleep"
 
 cat >"$BIN_DIR/osascript" <<'SH'
 #!/usr/bin/env bash
+if [[ "$*" == *'set homeIDs to {}'* ]]; then
+  printf '12345\n'
+  exit
+fi
 if [[ "$*" == *inspect_104_dom* ]]; then
   "$0" timecard_104_calendar | /usr/bin/python3 -c 'import json,sys; print(json.dumps({"calendar":json.load(sys.stdin)}))'
   exit

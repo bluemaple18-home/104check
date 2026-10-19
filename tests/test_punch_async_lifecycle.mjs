@@ -45,10 +45,19 @@ if (path.basename(process.argv[1]) === "sleep") {
   }
   process.exit(0);
 }
+if (argv.includes("set homeIDs to {}")) {
+  s.resolutions=(s.resolutions||0)+1; save();
+  if (s.missingHome || s.ambiguousHome) process.exit(1);
+  process.stdout.write("12345\n"); process.exit(0);
+}
 const jsPath = argv.match(/read POSIX file "([^"]+)"/)?.[1];
 if (!jsPath) throw new Error("非預期的 AppleScript 呼叫");
 // AppleScript 未指定 class utf8 時以 MacRoman 解碼；不得讓 fixture 偷補 UTF-8。
 const script = new TextDecoder(argv.includes('as «class utf8»') ? 'utf-8' : 'macintosh').decode(fs.readFileSync(jsPath));
+if (!argv.includes('if (id of t as text) is "12345" and (')) throw new Error("未鎖定首頁分頁 ID");
+if (argv.includes('set active tab index of w to tabIndex')) throw new Error("不得使用等待前的分頁位置切換焦點");
+if (argv.includes('tabUrl starts with "https://pro.104.com.tw/"')) throw new Error("不得使用網域前綴選取");
+if (s.tabGone && jsPath.includes("timecard_104_js")) { save(); process.exit(1); }
 const inspection = jsPath.includes("inspect_104_dom");
 if (inspection) s.freshReads=(s.freshReads || 0)+1;
 const kind = jsPath.includes("calendar") || inspection ? "calendar" : jsPath.includes("confirm") ? "confirm" : "punch";
@@ -123,7 +132,7 @@ const document = {
 };
 const getComputedStyle = () => ({display:"block",visibility:"visible"});
 const window = {getComputedStyle,outerWidth:1200,innerWidth:1200,outerHeight:900,innerHeight:800,screenX:0,screenY:0};
-const location = {hostname:"pro.104.com.tw",pathname:"/psc2",href:"https://pro.104.com.tw/psc2"};
+const location = {hostname:"pro.104.com.tw",pathname:s.wrongPage ? "/psc2/m1/f01101" : "/psc2",href:s.wrongPage ? "https://pro.104.com.tw/psc2/m1/f01101" : "https://pro.104.com.tw/psc2"};
 // 虛擬 Date 同時約束正式 click 與 DOM 觀測，與上游 TIMECARD_TIMESTAMP 無關。
 const now = Date.parse(s.clockBase || "2026-10-13T01:32:00Z") + (s.clockElapsed || 0) * 1000;
 class MockDate extends Date { constructor(...args) { super(...(args.length ? args : [now])); } }
@@ -136,7 +145,7 @@ process.stdout.write(String(output)+"\n");
 function runCase(options = {}) {
   const temp = mkdtempSync(join(tmpdir(), "104-async-test-"));
   try {
-    for (const dir of ["scripts", "config", "bin"]) mkdirSync(join(temp, dir));
+    for (const dir of ["scripts", "config", "bin", "tmp"]) mkdirSync(join(temp, dir));
     copyFileSync(source, join(temp, "scripts", "punch_104_chrome.sh"));
     copyFileSync(join(root, "scripts", "is_skip_date.sh"), join(temp, "scripts", "is_skip_date.sh"));
     copyFileSync(join(root, "scripts", "inspect_104_dom.sh"), join(temp, "scripts", "inspect_104_dom.sh"));
@@ -162,7 +171,7 @@ function runCase(options = {}) {
       TIMECARD_NOTIFY_ENABLED:options.quiet ? "false" : "true",
       TIMECARD_EXISTING_ONLY:options.existingOnly ? "true" : "false",
       FAKE_BROWSER_STATE:statePath, TIMECARD_EVENT:options.event || "arrive",TODAY:"2026-10-13",
-      TIMECARD_TIMESTAMP:options.timestamp || "2026-10-12T23:00:00Z",
+      TMPDIR:join(temp,"tmp"),TIMECARD_TIMESTAMP:options.timestamp || "2026-10-12T23:00:00Z",
       TIMECARD_CALENDAR_POLL_ATTEMPTS:"20",TIMECARD_CALENDAR_POLL_INTERVAL_SECONDS:"1"};
     delete env.TIMECARD_STATE_PATH;
     delete env.TIMECARD_LOG_DIR;
@@ -418,3 +427,33 @@ for (const slotEvent of ["arrive", "leave"]) {
     assert.equal(r.record.verification,"calendar_recorded");
   });
 }
+
+for (const unavailable of ["missingHome", "ambiguousHome"]) {
+  test(unavailable+" 時不選請假分頁、不打卡", () => {
+    const r=runCase({[unavailable]:true,quiet:true});
+    assert.equal(r.exit,25,JSON.stringify(r));
+    assert.equal(r.record.reason,"home_tab_unavailable");
+    assert.equal(r.browser.clicks,0);
+    assert.equal(r.notifications,"");
+  });
+}
+test("選定首頁消失時不得另開分頁補點", () => {
+  const r=runCase({tabGone:true,quiet:true});
+  assert.notEqual(r.exit,0);
+  assert.equal(r.browser.clicks,0);
+  assert.equal(r.browser.resolutions,1);
+});
+test("同一分頁切到請假模組，即使有打卡按鈕也不點", () => {
+  const r=runCase({wrongPage:true,quiet:true});
+  assert.notEqual(r.exit,0);
+  assert.equal(r.record.result.reason,"unexpected_page");
+  assert.equal(r.browser.clicks,0);
+  assert.equal(r.browser.confirmClicks,0);
+});
+test("無確認視窗的獨立明細仍使用首次選定分頁", () => {
+  const r=runCase({hasDialog:false,requireFresh:true});
+  assert.equal(r.exit,0,JSON.stringify(r));
+  assert.ok(r.browser.freshReads>0);
+  assert.equal(r.browser.resolutions,1);
+  assert.equal(r.browser.clicks,1);
+});

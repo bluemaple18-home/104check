@@ -410,6 +410,11 @@ js_payload='
     return JSON.stringify(result);
   }
 
+  if (location.hostname !== "pro.104.com.tw" || !/^\/psc2\/?$/.test(location.pathname)) {
+    result.reason = "unexpected_page";
+    return JSON.stringify(result);
+  }
+
   const nodes = Array.from(document.querySelectorAll("button, a, [role=button], .btn"));
   const candidates = nodes
     .filter((el) => textOf(el) === punchText && visible(el))
@@ -471,6 +476,9 @@ js_payload='
 
 close_dialog_payload='
 (() => {
+  if (location.hostname !== "pro.104.com.tw" || !/^\/psc2\/?$/.test(location.pathname)) {
+    return JSON.stringify({ closed: false, reason: "unexpected_page" });
+  }
   const okTexts = new Set(["\u78ba\u5b9a", "\u78ba\u8a8d", "\u597d", "\u77e5\u9053\u4e86", "\u6211\u77e5\u9053\u4e86", "OK"]);
   const visible = (el) => {
     const r = el.getBoundingClientRect();
@@ -592,10 +600,10 @@ calendar_payload='
 })()
 '
 
-JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_js.XXXXXX.js")"
-CONFIRM_JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_confirm.XXXXXX.js")"
-CALENDAR_JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_calendar.XXXXXX.js")"
-OSASCRIPT_ERROR_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_osascript.XXXXXX.log")"
+JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_js.XXXXXX")"
+CONFIRM_JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_confirm.XXXXXX")"
+CALENDAR_JS_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_calendar.XXXXXX")"
+OSASCRIPT_ERROR_FILE="$(mktemp "${TMPDIR:-/tmp}/timecard_104_osascript.XXXXXX")"
 printf '%s' "$js_payload" > "$JS_FILE"
 printf '%s' "$close_dialog_payload" > "$CONFIRM_JS_FILE"
 printf '%s\n%s' "${calendar_open_payload//__TIMECARD_TODAY__/$TODAY}" "$calendar_payload" > "$CALENDAR_JS_FILE"
@@ -611,7 +619,8 @@ calendar_snapshot() {
       -e 'repeat with tabIndex from 1 to count of tabs of w' \
       -e 'set t to tab tabIndex of w' \
       -e 'set tabUrl to URL of t' \
-      -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
+      -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/") then' \
+    -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
       -e 'if "'"$reload"'" = "true" then set URL of t to tabUrl' \
       -e 'repeat 20 times' \
       -e 'if loading of t is false then exit repeat' \
@@ -638,7 +647,7 @@ calendar_reconciled() {
     set +e
     if [[ "${confirm_reason:-}" == "no_confirmation_needed" ]]; then
       # 原頁面可能保留打卡前快取；另開唯讀明細，不干擾原元件或再次點擊。
-      CALENDAR_RESULT="$(bash "$SCRIPT_DIR/inspect_104_dom.sh" --fresh 2>"$OSASCRIPT_ERROR_FILE" |
+      CALENDAR_RESULT="$(TIMECARD_TARGET_TAB_ID="$TARGET_TAB_ID" bash "$SCRIPT_DIR/inspect_104_dom.sh" --fresh 2>"$OSASCRIPT_ERROR_FILE" |
         python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["calendar"]))' 2>>"$OSASCRIPT_ERROR_FILE")"
     else
       CALENDAR_RESULT="$(calendar_snapshot "$reload" 2>"$OSASCRIPT_ERROR_FILE")"
@@ -764,6 +773,14 @@ if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   exit "$PAUSED_EXIT"
 fi
 
+# 在任何頁面讀取／點擊前固定分頁；後續不按分頁順序重新猜測。
+if ! TARGET_TAB_ID="$(bash "$SCRIPT_DIR/inspect_104_dom.sh" --resolve-only 2>"$OSASCRIPT_ERROR_FILE")" || [[ ! "$TARGET_TAB_ID" =~ ^[0-9]+$ ]]; then
+  REASON="home_tab_unavailable"
+  DETAIL="104 出勤首頁不存在或不唯一；未執行打卡。$(tail -c 1000 "$OSASCRIPT_ERROR_FILE")"
+  write_result
+  exit "$PAGE_CONTRACT_BROKEN_EXIT"
+fi
+
 if ! calendar_baseline_ready; then
   if [[ -n "$CALENDAR_BASELINE_ERROR" ]]; then
     REASON="calendar_probe_error"
@@ -824,33 +841,29 @@ RESULT="$(
   osascript \
     -e 'set jsSource to read POSIX file "'"$JS_FILE"'" as «class utf8»' \
     -e 'tell application "Google Chrome"' \
-    -e 'if (count of windows) = 0 then make new window' \
     -e 'repeat with windowIndex from 1 to count of windows' \
     -e 'set w to window windowIndex' \
     -e 'repeat with tabIndex from 1 to count of tabs of w' \
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
-    -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
+    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/") then' \
+    -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
     -e 'repeat 20 times' \
     -e 'if loading of t is false then exit repeat' \
     -e 'delay 1' \
     -e 'end repeat' \
-    -e 'set active tab index of w to tabIndex' \
+    -e 'repeat with focusIndex from 1 to count of tabs of w' \
+    -e 'if (id of tab focusIndex of w as text) is "'"$TARGET_TAB_ID"'" then' \
+    -e 'set active tab index of w to focusIndex' \
+    -e 'exit repeat' \
+    -e 'end if' \
+    -e 'end repeat' \
     -e 'set index of w to 1' \
     -e 'return execute t javascript jsSource' \
     -e 'end if' \
     -e 'end repeat' \
     -e 'end repeat' \
-    -e 'set w to front window' \
-    -e 'set t to make new tab at end of tabs of w with properties {URL:"'"$URL"'"}' \
-    -e 'set active tab index of w to (count of tabs of w)' \
-    -e 'set index of w to 1' \
-    -e 'repeat 20 times' \
-    -e 'delay 1' \
-    -e 'set tabUrl to URL of t' \
-    -e 'if loading of t is false and (tabUrl starts with "https://pro.104.com.tw/" or tabUrl starts with "https://bsignin.104.com.tw/") then exit repeat' \
-    -e 'end repeat' \
-    -e 'return execute t javascript jsSource' \
+    -e 'error "104 pinned home tab unavailable"' \
     -e 'end tell' \
     2>"$OSASCRIPT_ERROR_FILE"
 )"
@@ -939,8 +952,14 @@ CONFIRM_RESULT="$(
     -e 'repeat with tabIndex from 1 to count of tabs of w' \
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
-    -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
-    -e 'set active tab index of w to tabIndex' \
+    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/") then' \
+    -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
+    -e 'repeat with focusIndex from 1 to count of tabs of w' \
+    -e 'if (id of tab focusIndex of w as text) is "'"$TARGET_TAB_ID"'" then' \
+    -e 'set active tab index of w to focusIndex' \
+    -e 'exit repeat' \
+    -e 'end if' \
+    -e 'end repeat' \
     -e 'set index of w to 1' \
     -e 'return execute t javascript jsSource' \
     -e 'end if' \

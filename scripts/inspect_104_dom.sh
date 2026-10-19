@@ -1,7 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-JS_FILE="$(mktemp "${TMPDIR:-/tmp}/inspect_104_dom.XXXXXX.js")"
+# 只接受唯一出勤首頁；請假／其他模組不得成為操作目標。
+if [[ "${1:-}" == "--resolve-only" ]]; then
+  osascript \
+    -e 'tell application "Google Chrome"' \
+    -e 'set homeIDs to {}' \
+    -e 'repeat with w in windows' \
+    -e 'repeat with t in tabs of w' \
+    -e 'if URL of t is "https://pro.104.com.tw/psc2" or URL of t is "https://pro.104.com.tw/psc2/" then set end of homeIDs to id of t' \
+    -e 'end repeat' \
+    -e 'end repeat' \
+    -e 'if (count of homeIDs) is not 1 then error "104 home tab missing or ambiguous"' \
+    -e 'return item 1 of homeIDs' \
+    -e 'end tell'
+  exit
+fi
+TARGET_TAB_ID="${TIMECARD_TARGET_TAB_ID:-$(bash "$0" --resolve-only)}"
+[[ "$TARGET_TAB_ID" =~ ^[0-9]+$ ]] || { echo '104 target tab ID invalid' >&2; exit 1; }
+
+JS_FILE="$(mktemp "${TMPDIR:-/tmp}/inspect_104_dom.XXXXXX")"
 trap 'rm -f "$JS_FILE"' EXIT
 
 cat > "$JS_FILE" <<'JS'
@@ -63,29 +81,76 @@ result = '{}' if sys.argv[3] == '--fresh' else 'JSON.parse(' + diagnostic + ')'
 path.write_text(prefix + "\n(() => { const result = " + result + "; result.calendar = JSON.parse(" + probe + "); return JSON.stringify(result); })()")
 PY
 
+# 新頁先用本機唯一標記識別；不使用 Chrome make 回傳的暫時索引參照。
+INSPECTION_MARKER="about:blank#104-inspect-$(basename "$JS_FILE")"
 osascript \
+  -e 'on closeInspection(windowID, freshID, markerURL, originalID)' \
+  -e 'tell application "Google Chrome"' \
+  -e 'set w to window id windowID' \
+  -e 'repeat with candidate in tabs of w' \
+  -e 'set candidateID to id of candidate as text' \
+  -e 'if (freshID is not missing value and candidateID is freshID) or URL of candidate is markerURL then' \
+  -e 'set restoreFocus to ((id of active tab of w as text) is candidateID)' \
+  -e 'try' \
+  -e 'close (tab id candidateID of w)' \
+  -e 'on error closeMessage number closeNumber' \
+  -e 'repeat with remainingTab in tabs of w' \
+  -e 'if (id of remainingTab as text) is candidateID then error closeMessage number closeNumber' \
+  -e 'end repeat' \
+  -e 'end try' \
+  -e 'if restoreFocus then' \
+  -e 'repeat with restoreIndex from 1 to count of tabs of w' \
+  -e 'if (id of tab restoreIndex of w as text) is originalID then set active tab index of w to restoreIndex' \
+  -e 'end repeat' \
+  -e 'end if' \
+  -e 'return true' \
+  -e 'end if' \
+  -e 'end repeat' \
+  -e 'end tell' \
+  -e 'end closeInspection' \
   -e 'set jsSource to read POSIX file "'"$JS_FILE"'" as «class utf8»' \
+  -e 'set markerURL to "'"$INSPECTION_MARKER"'"' \
   -e 'tell application "Google Chrome"' \
   -e 'repeat with w in windows' \
   -e 'repeat with t in tabs of w' \
-  -e 'if URL of t is "https://pro.104.com.tw/psc2" then' \
-  -e 'if "'"${1:-}"'" is not "--fresh" then return execute t javascript jsSource' \
-  -e 'set freshTab to make new tab at end of tabs of w with properties {URL:"https://pro.104.com.tw/psc2"}' \
+  -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (URL of t is "https://pro.104.com.tw/psc2" or URL of t is "https://pro.104.com.tw/psc2/") then' \
+  -e 'if "'"${1:-}"'" is not "--fresh" then return execute (tab id "'"$TARGET_TAB_ID"'" of w) javascript jsSource' \
+  -e 'set sourceWindowID to id of w' \
+  -e 'set w to window id sourceWindowID' \
+  -e 'set originalTabID to id of active tab of w as text' \
+  -e 'set freshTabID to missing value' \
+  -e 'set inspectionStage to "create"' \
   -e 'try' \
-  -e 'set active tab index of w to count of tabs of w' \
-  -e 'set index of w to 1' \
+  -e 'make new tab at end of tabs of w with properties {URL:markerURL}' \
+  -e 'set inspectionStage to "resolve"' \
+  -e 'repeat 20 times' \
+  -e 'repeat with candidate in tabs of w' \
+  -e 'if URL of candidate is markerURL then set freshTabID to id of candidate as text' \
+  -e 'end repeat' \
+  -e 'if freshTabID is not missing value then exit repeat' \
+  -e 'delay 0.1' \
+  -e 'end repeat' \
+  -e 'if freshTabID is missing value then error "104 inspection tab ID unavailable"' \
+  -e 'set inspectionStage to "navigate"' \
+  -e 'set URL of tab id freshTabID of w to "https://pro.104.com.tw/psc2"' \
   -e 'repeat 30 times' \
   -e 'delay 1' \
-  -e 'if loading of freshTab is false then' \
-  -e 'set inspection to execute freshTab javascript jsSource' \
+  -e 'set inspectionStage to "loading"' \
+  -e 'if loading of tab id freshTabID of w is false then' \
+  -e 'set inspectionStage to "read"' \
+  -e 'set inspection to execute (tab id freshTabID of w) javascript jsSource' \
   -e 'if inspection does not contain "\"history\":null" then exit repeat' \
   -e 'end if' \
   -e 'end repeat' \
-  -e 'close freshTab' \
+  -e 'set inspectionStage to "cleanup"' \
+  -e 'my closeInspection(sourceWindowID, freshTabID, markerURL, originalTabID)' \
   -e 'return inspection' \
   -e 'on error errorMessage number errorNumber' \
+  -e 'set errorMessage to "104 inspection " & inspectionStage & ": " & errorMessage' \
   -e 'try' \
-  -e 'close freshTab' \
+  -e 'my closeInspection(sourceWindowID, freshTabID, markerURL, originalTabID)' \
+  -e 'on error cleanupMessage' \
+  -e 'set errorMessage to errorMessage & "; inspection cleanup: " & cleanupMessage' \
   -e 'end try' \
   -e 'error errorMessage number errorNumber' \
   -e 'end try' \
