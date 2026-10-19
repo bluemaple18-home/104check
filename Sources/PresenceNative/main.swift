@@ -607,6 +607,9 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         // 子命令可能先落盤保護再遭 SIGKILL；不得以 scanner 舊快取清除同日保護。
         if let data = try? Data(contentsOf: url),
            let disk = try? JSONDecoder().decode(AgentState.self, from: data), disk.date == state.date {
+            // 已由子命令完成對帳的同日旗標不可被舊快取清除，即使子命令隨後中止。
+            state.didArrive = state.didArrive || disk.didArrive
+            state.didLeave = state.didLeave || disk.didLeave
             if disk.punchOutcomeUnknownArrive == true {
                 state.recordPunchOutcomeUnknown(event: "arrive", at: disk.punchOutcomeUnknownArriveAt ?? formatter.string(from: clock()))
             }

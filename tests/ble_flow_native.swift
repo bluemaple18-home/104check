@@ -38,9 +38,10 @@ final class Fixture {
 }
 do {
     // 子命令已落盤 unknown 後遭 SIGKILL，Native 不得用舊快取覆蓋保護。
+    for completed in [false, true] {
     for event in ["arrive", "leave"] {
-        let f = try Fixture("killed-child-\(event)", arrived: event == "leave", lastSeen: "2026-10-13T09:55:00Z")
-        let field = event == "arrive" ? "punchOutcomeUnknownArrive" : "punchOutcomeUnknownLeave"
+        let f = try Fixture("killed-child-\(event)-\(completed)", arrived: event == "leave", lastSeen: "2026-10-13T09:55:00Z")
+        let field = completed ? (event == "arrive" ? "didArrive" : "didLeave") : (event == "arrive" ? "punchOutcomeUnknownArrive" : "punchOutcomeUnknownLeave")
         let script = """
         #!/bin/bash
         printf '%s\\n' "$TIMECARD_EVENT" >> "${TIMECARD_STATE_PATH}.calls"
@@ -57,11 +58,13 @@ do {
         let scanner = f.scanner()
         if event == "arrive" { scanner.receive(f.event()) } else { scanner.evaluateDeparture() }
         let persisted = try f.state()
-        check(event == "arrive" ? persisted.punchOutcomeUnknownArrive == true : persisted.punchOutcomeUnknownLeave == true, "SIGKILL 子命令的 \(event) unknown 必須保留")
+        let protected = completed ? (event == "arrive" ? persisted.didArrive : persisted.didLeave) : (event == "arrive" ? persisted.punchOutcomeUnknownArrive == true : persisted.punchOutcomeUnknownLeave == true)
+        check(protected, "SIGKILL 子命令的 \(event) \(field) 必須保留")
         f.now.addTimeInterval(300)
         if event == "arrive" { scanner.receive(f.event()); f.scanner().receive(f.event()) }
         else { scanner.evaluateDeparture(); f.scanner().evaluateDeparture() }
         check(f.calls() == 1, "SIGKILL 後同 scanner／重建都不得重送 \(event)")
+    }
     }
     let f = try Fixture("arrive")
     let s = f.scanner()
@@ -73,6 +76,9 @@ do {
     check(try f.state().didArrive, "成功才標記到班")
     f.now.addTimeInterval(300); s.receive(f.event()); f.scanner().receive(f.event())
     check(f.calls() == 1, "到班成功跨 callback／重建只一次")
+    f.now.addTimeInterval(24 * 60 * 60)
+    f.scanner().receive(f.event())
+    check(f.calls() == 2, "隔日到班重新允許一次，不沿用昨天成功旗標")
 
     for event in ["arrive", "leave"] {
         let f = try Fixture("unknown-\(event)", exitCode: 24, arrived: event == "leave", lastSeen: "2026-10-13T09:55:00Z")
@@ -103,6 +109,13 @@ do {
     check(try leave.calls() == 1 && leave.state().didLeave, "剛滿300秒下班成功")
     leave.now.addTimeInterval(300); l.evaluateDeparture(); leave.scanner(threshold: -60).evaluateDeparture()
     check(leave.calls() == 1, "下班跨 tick／重建只一次")
+    leave.now.addTimeInterval(24 * 60 * 60)
+    let nextDay = leave.scanner(threshold: -60)
+    nextDay.receive(leave.event(-60))
+    leave.now.addTimeInterval(300)
+    nextDay.evaluateDeparture(); nextDay.evaluateDeparture()
+    leave.scanner(threshold: -60).evaluateDeparture()
+    check(leave.calls() == 3, "隔日到班與下班各一次；下班重複 tick／重建不重打")
     let refresh = try Fixture("strong-refresh", arrived: true)
     let rs = refresh.scanner(threshold: -60)
     refresh.at("18:00:00"); rs.receive(refresh.event(-60))
