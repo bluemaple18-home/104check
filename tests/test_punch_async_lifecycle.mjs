@@ -175,6 +175,10 @@ function runCase(options = {}) {
       TIMECARD_CALENDAR_POLL_ATTEMPTS:"20",TIMECARD_CALENDAR_POLL_INTERVAL_SECONDS:"1"};
     delete env.TIMECARD_STATE_PATH;
     delete env.TIMECARD_LOG_DIR;
+    if (options.initialState) {
+      mkdirSync(join(temp, "logs"));
+      writeFileSync(join(temp, "logs", "presence_state.json"), JSON.stringify({date:"2026-10-13",didArrive:false,didLeave:false,...options.initialState}));
+    }
     const proc = spawnSync("/bin/bash", [join(temp, "scripts", "punch_104_chrome.sh")],
       {env,encoding:"utf8",timeout:30000,maxBuffer:1024*1024});
     assert.ifError(proc.error);
@@ -456,4 +460,42 @@ test("無確認視窗的獨立明細仍使用首次選定分頁", () => {
   assert.ok(r.browser.freshReads>0);
   assert.equal(r.browser.resolutions,1);
   assert.equal(r.browser.clicks,1);
+});
+
+for (const event of ["arrive", "leave"]) {
+  for (const blockedEvent of ["arrive", "leave"]) {
+    test(`點擊前 ${blockedEvent} 明細失敗只阻擋同事件 ${event}`, () => {
+      const field="automationBlocked"+blockedEvent[0].toUpperCase()+blockedEvent.slice(1)+"Reason";
+      const r=runCase({event,automatic:true,keepFirstArrive:true,initialState:{[field]:"calendar_baseline_not_ready"}});
+      assert.equal(r.exit,event===blockedEvent ? 26 : 0,JSON.stringify(r));
+      assert.equal(r.browser.clicks,event===blockedEvent ? 0 : 1);
+      assert.equal(r.nativeState[field],"calendar_baseline_not_ready");
+    });
+  }
+  test(`舊版早上 baseline 鎖定按唯一 attempt 時間歸因：${event}`, () => {
+    const at="2026-10-13T01:30:00Z";
+    const r=runCase({event,automatic:true,initialState:{automationBlockedReason:"calendar_baseline_not_ready",automationBlockedAt:at,lastArriveAttemptAt:at}});
+    assert.equal(r.exit,event==="arrive" ? 26 : 0,JSON.stringify(r));
+    assert.equal(r.browser.clicks,event==="arrive" ? 0 : 1);
+  });
+}
+for (const state of [
+  {automationBlockedReason:"login_required"},
+  {automationBlockedReason:"calendar_baseline_not_ready"},
+  {automationBlockedReason:"calendar_baseline_not_ready",automationBlockedAt:"same",lastArriveAttemptAt:"same",lastLeaveAttemptAt:"same"},
+]) {
+  test("全域／歧義 legacy 保護不因事件隔離放行："+JSON.stringify(state), () => {
+    const r=runCase({event:"leave",initialState:state});
+    assert.equal(r.exit,26,JSON.stringify(r));
+    assert.equal(r.browser.clicks,0);
+  });
+}
+test("baseline 失敗保留有效最後快照而非多出右括號", () => {
+  const r=runCase({noDetail:true});
+  assert.equal(r.exit,25,JSON.stringify(r));
+  assert.equal(r.record.reason,"calendar_baseline_not_ready");
+  assert.notEqual(r.record.result.reason,"invalid_result_json");
+  assert.deepEqual(r.record.result,r.record.baseline);
+  assert.equal(r.nativeState.automationBlockedArriveReason,"calendar_baseline_not_ready");
+  assert.equal(r.nativeState.automationBlockedReason,undefined);
 });

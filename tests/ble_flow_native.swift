@@ -143,6 +143,90 @@ do {
             if field == "punchOutcomeUnknownLeave" { check(result.punchOutcomeUnknownLeave == true, "不清除 leave unknown") }
         }
     }
+    // 只透過正式事件入口驗證 scope；legacy 時戳僅在唯一相等時可縮小範圍。
+    for reason in ["calendar_baseline_not_ready", "calendar_probe_error"] {
+        for scope in ["Arrive", "Leave"] {
+            for legacy in ["scoped", "unique", "both", "neither", "missing", "empty"] {
+                for event in ["arrive", "leave"] {
+                    let f = try Fixture("scope-\(reason)-\(scope)-\(legacy)-\(event)", arrived: event == "leave", lastSeen: "2026-10-13T09:55:00Z")
+                    var data = try JSONSerialization.jsonObject(with: Data(contentsOf: f.stateURL)) as! [String: Any]
+                    let stamp = "2026-10-13T01:00:00Z"
+                    let field = legacy == "scoped" ? "automationBlocked\(scope)Reason" : "automationBlockedReason"
+                    data[field] = reason
+                    if legacy != "scoped" && legacy != "missing" {
+                        data["automationBlockedAt"] = legacy == "empty" ? "" : stamp
+                        data["last\(scope)AttemptAt"] = legacy == "empty" ? "" : stamp
+                        if legacy == "both" { data["last\(scope == "Arrive" ? "Leave" : "Arrive")AttemptAt"] = stamp }
+                        if legacy == "neither" { data["last\(scope)AttemptAt"] = "2026-10-13T00:00:00Z" }
+                    }
+                    try JSONSerialization.data(withJSONObject: data).write(to: f.stateURL)
+                    if event == "leave" { f.at("18:00:00") }
+                    let scanner = f.scanner()
+                    if event == "arrive" { scanner.receive(f.event()) } else { scanner.evaluateDeparture() }
+                    f.now.addTimeInterval(300)
+                    if event == "arrive" { f.scanner().receive(f.event()) } else { f.scanner().evaluateDeparture() }
+                    let expected = ["scoped", "unique"].contains(legacy) && scope.lowercased() != event ? 1 : 0
+                    check(f.calls() == expected, "\(reason) \(scope) \(legacy) → \(event) scope 與重建")
+                    let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: f.stateURL)) as! [String: Any]
+                    check(saved[field] as? String == reason, "重建保留原 scope／legacy reason")
+                }
+            }
+        }
+    }
+    // 子命令點擊前落盤後回傳 exit25／中止，必須合併保護並跨重建保留。
+    for event in ["arrive", "leave"] {
+        for reason in ["calendar_baseline_not_ready", "calendar_probe_error"] {
+            for mode in ["matching", "opposite", "absent", "invalid", "stale", "killed", "login", "javascript", "global"] {
+                let f = try Fixture("child-scope-\(event)-\(reason)-\(mode)", arrived: event == "leave", lastSeen: "2026-10-13T09:55:00Z")
+                let scope = event == "arrive" ? "Arrive" : "Leave"
+                let field = "automationBlocked\(mode == "opposite" ? (scope == "Arrive" ? "Leave" : "Arrive") : scope)Reason"
+                let code = mode == "login" ? 21 : (mode == "javascript" ? 20 : 25)
+                let script = """
+                #!/bin/bash
+                printf '%s\\n' "$TIMECARD_EVENT" >> "${TIMECARD_STATE_PATH}.calls"
+                /usr/bin/python3 - "$TIMECARD_STATE_PATH" <<'PY_CHILD'
+                import json, sys
+                p = sys.argv[1]
+                s = json.load(open(p))
+                if "\(mode)" != "absent": s["\(field)"] = "\(mode == "invalid" ? "other_reason" : reason)"
+                if "\(mode)" == "stale": s["date"] = "2026-10-12"
+                if "\(mode)" == "global": s["automationBlockedReason"] = "login_required"
+                with open(p, "w") as h: json.dump(s, h)
+                PY_CHILD
+                \(mode == "killed" ? "kill -KILL \"$$\"" : "exit \(code)")
+                """
+                try script.write(to: f.commandURL, atomically: true, encoding: .utf8)
+                if event == "leave" { f.at("18:00:00") }
+                let scanner = f.scanner()
+                if event == "arrive" { scanner.receive(f.event()) } else { scanner.evaluateDeparture() }
+                let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: f.stateURL)) as! [String: Any]
+                let scopedOnly = ["matching", "killed"].contains(mode)
+                let expectedGlobal: String? = scopedOnly ? nil : (mode == "login" || mode == "global" ? "login_required" : (mode == "javascript" ? "chrome_javascript_disabled" : "page_contract_broken"))
+                check(saved["automationBlockedReason"] as? String == expectedGlobal, "子命令 \(event) \(reason) \(mode) 全域保護")
+                if mode != "absent" && mode != "stale" {
+                    check(saved[field] as? String == (mode == "invalid" ? "other_reason" : reason), "saveState 合併 scoped reason")
+                }
+                f.now.addTimeInterval(300)
+                if event == "arrive" { scanner.receive(f.event()); f.scanner().receive(f.event()) }
+                else { scanner.evaluateDeparture(); f.scanner().evaluateDeparture() }
+                check(f.calls() == 1, "子命令 scoped／global 同事件重啟不得重送 \(event) \(mode)")
+            }
+        }
+    }
+    for reason in ["login_required", "chrome_javascript_disabled", "page_contract_broken", "other_reason"] {
+        for event in ["arrive", "leave"] {
+            let f = try Fixture("global-\(reason)-\(event)", arrived: event == "leave", lastSeen: "2026-10-13T09:55:00Z")
+            var data = try JSONSerialization.jsonObject(with: Data(contentsOf: f.stateURL)) as! [String: Any]
+            data["automationBlockedReason"] = reason
+            data["automationBlockedAt"] = "2026-10-13T01:00:00Z"
+            data["lastArriveAttemptAt"] = "2026-10-13T01:00:00Z"
+            data["automationBlockedArriveReason"] = "calendar_probe_error"
+            try JSONSerialization.data(withJSONObject: data).write(to: f.stateURL)
+            if event == "leave" { f.at("18:00:00"); f.scanner().evaluateDeparture() }
+            else { f.scanner().receive(f.event()) }
+            check(f.calls() == 0, "一般 global 不因唯一時戳或 scoped 欄位降級 \(reason) \(event)")
+        }
+    }
     print("native failures=\(failures)")
 } catch { print("測試執行錯誤：\(error)"); exit(2) }
 exit(failures == 0 ? 0 : 1)

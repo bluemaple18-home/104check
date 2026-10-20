@@ -38,6 +38,40 @@ assert json.load(open(sys.argv[1]))[sys.argv[2]] is True
 PY_STATE
   done
 done
+# 三入口共用相同事件 scope 契約；僅操作暫存 state 與 mock。
+for reason in calendar_baseline_not_ready calendar_probe_error login_required chrome_javascript_disabled page_contract_broken; do
+  for scope in Arrive Leave; do
+    for legacy in scoped unique both neither missing empty; do
+      for scenario in start_arrive_monitor:572:Arrive start_leave_monitor:1080:Leave ensure_workday_monitor:572:Arrive ensure_workday_monitor:1080:Leave; do
+        IFS=: read -r entry minutes event <<< "$scenario"
+        /usr/bin/python3 - "$TMP/logs/presence_state.json" "$reason" "$scope" "$legacy" <<'PY_SCOPE'
+import json, sys
+path, reason, scope, legacy = sys.argv[1:]
+s = {"date": "2026-10-13", "didArrive": False, "didLeave": False}
+s["automationBlocked" + scope + "Reason" if legacy == "scoped" else "automationBlockedReason"] = reason
+if legacy not in ("scoped", "missing"):
+    stamp = "" if legacy == "empty" else "2026-10-13T01:00:00Z"
+    s["automationBlockedAt"] = stamp
+    s["last" + scope + "AttemptAt"] = stamp
+    if legacy == "both": s["last" + ("Leave" if scope == "Arrive" else "Arrive") + "AttemptAt"] = stamp
+    if legacy == "neither": s["last" + scope + "AttemptAt"] = "2026-10-13T00:00:00Z"
+with open(path, "w") as h: json.dump(s, h)
+PY_SCOPE
+        cp "$TMP/logs/presence_state.json" "$TMP/before.json"
+        : > "$CALLS"; : > "$TMP/logs/workday_guard.log"
+        CURRENT_MINUTES="$minutes" bash "$TMP/scripts/$entry.sh" > "$TMP/output"
+        expected=0
+        if [[ "$scope" != "$event" ]] && { [[ "$legacy" == scoped ]] || { [[ "$legacy" == unique ]] && [[ "$reason" == calendar_baseline_not_ready || "$reason" == calendar_probe_error ]]; }; }; then expected=1; fi
+        if [[ "$(wc -l < "$CALLS" | tr -d ' ')" != "$expected" ]]; then
+          printf 'FAIL %s %s %s %s → %s expected=%s\n' "$entry" "$reason" "$scope" "$legacy" "$event" "$expected"
+          failures=$((failures+1))
+        fi
+        if [[ "$expected" == 0 ]]; then cmp "$TMP/before.json" "$TMP/logs/presence_state.json"; fi
+      done
+    done
+  done
+done
+printf 'scope matrix failures=%s\n' "$failures"
 if [[ "$failures" -ne 0 ]]; then exit 1; fi
 # 既有契約：新的一天無觀測時，以啟動時間作為五分鐘寬限起點。
 printf '{"date":"2026-10-12","didArrive":false,"didLeave":true,"punchOutcomeUnknownLeave":true}\n' > "$TMP/logs/presence_state.json"

@@ -65,7 +65,13 @@ if [[ "$*" == *timecard_104_calendar* ]]; then
         if [[ "$FAKE_OSASCRIPT_MODE" != *_no_stderr ]]; then
           prefix=""
           [[ "$FAKE_OSASCRIPT_MODE" == post_* ]] && prefix="post-click "
-          printf '%s\n' "${prefix}calendar probe AppleScript failed" >&2
+          if [[ "$FAKE_OSASCRIPT_MODE" == *_javascript_disabled_en ]]; then
+            printf '%s\n' 'JavaScript from Apple Events is turned off' >&2
+          elif [[ "$FAKE_OSASCRIPT_MODE" == *_javascript_disabled_zh ]]; then
+            printf '%s\n' '透過 AppleScript 執行 JavaScript 的功能已關閉' >&2
+          else
+            printf '%s\n' "${prefix}calendar probe AppleScript failed" >&2
+          fi
         fi
         exit 1
       fi
@@ -814,7 +820,25 @@ run_baseline_delay_fail_closed_case() {
 
   [[ "$exit_code" -eq 25 ]]
   [[ ! -s "$action_capture" ]]
-  assert_json_field "$state_path" automationBlockedReason calendar_baseline_not_ready
+  assert_json_field "$state_path" automationBlockedArriveReason calendar_baseline_not_ready
+  assert_json_field_absent "$state_path" automationBlockedReason
+  python3 - "$PROJECT_DIR/logs/104_punch.jsonl" <<'PY_SNAPSHOT'
+import json,sys
+r=json.loads(open(sys.argv[1]).read().splitlines()[-1])
+assert r['result'] == r['baseline']
+assert r['result'].get('reason') != 'invalid_result_json'
+PY_SNAPSHOT
+  # 人工解除只清頁面鎖，不可清除未知結果／完成旗標。
+  python3 - "$state_path" <<'PY_SCOPE_CLEAR'
+import json,sys
+p=sys.argv[1];s=json.load(open(p));s.update(automationBlockedLeaveReason='calendar_probe_error',punchOutcomeUnknownLeave=True,didArrive=True)
+with open(p,'w') as h:json.dump(s,h)
+PY_SCOPE_CLEAR
+  TIMECARD_STATE_PATH="$state_path" TODAY=2026-07-13 bash "$PROJECT_DIR/scripts/clear_timecard_block.sh" >/dev/null
+  assert_json_field_absent "$state_path" automationBlockedArriveReason
+  assert_json_field_absent "$state_path" automationBlockedLeaveReason
+  assert_json_field "$state_path" punchOutcomeUnknownLeave true
+  assert_json_field "$state_path" didArrive true
   printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
 }
 
@@ -850,8 +874,15 @@ run_calendar_probe_error_case() {
 
   [[ ! -s "$action_capture" ]]
   if [[ "$mode" == baseline_* ]]; then
-    [[ "$exit_code" -eq 25 && ! -s "$counter_file" ]]
-    assert_json_field "$state_path" automationBlockedReason calendar_probe_error
+    [[ ! -s "$counter_file" ]]
+    if [[ "$mode" == *_javascript_disabled_* ]]; then
+      [[ "$exit_code" -eq 20 ]]
+      assert_json_field "$state_path" automationBlockedReason chrome_javascript_disabled
+      assert_json_field_absent "$state_path" automationBlockedArriveReason
+    else
+      [[ "$exit_code" -eq 25 ]]
+      assert_json_field "$state_path" automationBlockedArriveReason calendar_probe_error
+    fi
   else
     [[ "$exit_code" -eq 24 && "$(cat "$counter_file")" -eq 2 ]]
     assert_json_field "$state_path" punchOutcomeUnknownArrive true
@@ -1013,6 +1044,8 @@ run_late_post_click_reconciliation_case
 run_baseline_delay_fail_closed_case
 run_calendar_probe_error_case baseline_calendar_probe_error_stderr 'calendar probe AppleScript failed'
 run_calendar_probe_error_case baseline_calendar_probe_error_no_stderr 'exit code=1'
+run_calendar_probe_error_case baseline_calendar_probe_error_javascript_disabled_en 'JavaScript from Apple Events is turned off'
+run_calendar_probe_error_case baseline_calendar_probe_error_javascript_disabled_zh '透過 AppleScript 執行 JavaScript 的功能已關閉'
 run_calendar_probe_error_case post_calendar_probe_error_stderr 'post-click calendar probe AppleScript failed'
 run_calendar_probe_error_case post_calendar_probe_error_no_stderr 'exit code=1'
 run_event_isolation_case
