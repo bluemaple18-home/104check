@@ -45,7 +45,17 @@ except Exception:
     raise SystemExit
 
 if state.get("date") == today:
+    event = "Arrive"
     reason = state.get("automationBlockedReason")
+    # 舊版只在非空時戳唯一相等時縮小 scope；無法推斷就保留全域阻擋。
+    if reason in ("calendar_baseline_not_ready", "calendar_probe_error"):
+        at = state.get("automationBlockedAt")
+        arrive = isinstance(at, str) and bool(at) and at == state.get("lastArriveAttemptAt")
+        leave = isinstance(at, str) and bool(at) and at == state.get("lastLeaveAttemptAt")
+        if arrive != leave and arrive != (event == "Arrive"):
+            reason = None
+    if not reason:
+        reason = state.get("automationBlocked" + event + "Reason")
     if not reason and state.get("punchOutcomeUnknownArrive") is True:
         reason = "punch_outcome_unknown"
     print(str(reason or ""))

@@ -156,12 +156,12 @@ persist_automation_block() {
   local reason="$1"
   local blocked_at="$2"
 
-  python3 - "$STATE_PATH" "$TODAY" "$reason" "$blocked_at" <<'PY'
+  python3 - "$STATE_PATH" "$TODAY" "$reason" "$blocked_at" "$EVENT" <<'PY'
 import json
 import os
 import sys
 
-path, today, reason, blocked_at = sys.argv[1:]
+path, today, reason, blocked_at, event = sys.argv[1:]
 payload = {}
 try:
     with open(path, encoding="utf-8") as handle:
@@ -176,8 +176,12 @@ if payload.get("date") != today:
         "didLeave": False,
     }
 
-payload["automationBlockedReason"] = reason
-payload["automationBlockedAt"] = blocked_at
+# 僅點擊前 baseline/probe 失敗可以限制於單一事件；其他保護仍是全域。
+if reason in ("calendar_baseline_not_ready", "calendar_probe_error") and event in ("arrive", "leave"):
+    payload["automationBlocked" + event.capitalize() + "Reason"] = reason
+else:
+    payload["automationBlockedReason"] = reason
+    payload["automationBlockedAt"] = blocked_at
 
 os.makedirs(os.path.dirname(path), exist_ok=True)
 temporary = f"{path}.tmp"
@@ -305,11 +309,11 @@ fi
 
 blocked_reason="$(
   if [[ -f "$STATE_PATH" ]]; then
-    python3 - "$STATE_PATH" "$TODAY" <<'PY'
+    python3 - "$STATE_PATH" "$TODAY" "$EVENT" <<'PY'
 import json
 import sys
 
-path, today = sys.argv[1:]
+path, today, event = sys.argv[1:]
 try:
     with open(path, encoding="utf-8") as handle:
         state = json.load(handle)
@@ -317,7 +321,13 @@ except Exception:
     raise SystemExit
 
 if state.get("date") == today:
-    print(str(state.get("automationBlockedReason") or ""))
+    reason = state.get("automationBlockedReason")
+    if reason in ("calendar_baseline_not_ready", "calendar_probe_error"):
+        at = state.get("automationBlockedAt")
+        matches = [e for e in ("arrive", "leave") if at and state.get("last" + e.capitalize() + "AttemptAt") == at]
+        if len(matches) == 1 and matches[0] != event:
+            reason = None
+    print(str(reason or state.get("automationBlocked" + event.capitalize() + "Reason") or ""))
 PY
   fi
 )"
@@ -613,13 +623,14 @@ calendar_snapshot() {
 
   osascript \
       -e 'set jsSource to read POSIX file "'"$CALENDAR_JS_FILE"'" as «class utf8»' \
+      -e 'considering case' \
       -e 'tell application "Google Chrome"' \
       -e 'repeat with windowIndex from 1 to count of windows' \
       -e 'set w to window windowIndex' \
       -e 'repeat with tabIndex from 1 to count of tabs of w' \
       -e 'set t to tab tabIndex of w' \
       -e 'set tabUrl to URL of t' \
-      -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/") then' \
+      -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/" or tabUrl is "https://pro.104.com.tw/psc2?m=b" or tabUrl is "https://pro.104.com.tw/psc2/?m=b") then' \
     -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
       -e 'if "'"$reload"'" = "true" then set URL of t to tabUrl' \
       -e 'repeat 20 times' \
@@ -631,7 +642,8 @@ calendar_snapshot() {
       -e 'end repeat' \
       -e 'end repeat' \
       -e 'return "{\"reloaded\":false,\"calendarTimes\":[]}"' \
-      -e 'end tell'
+      -e 'end tell' \
+      -e 'end considering'
 }
 
 calendar_reconciled() {
@@ -782,6 +794,13 @@ if ! TARGET_TAB_ID="$(bash "$SCRIPT_DIR/inspect_104_dom.sh" --resolve-only 2>"$O
 fi
 
 if ! calendar_baseline_ready; then
+  if [[ "$CALENDAR_BASELINE_ERROR" == *"JavaScript from Apple Events is turned off"* || "$CALENDAR_BASELINE_ERROR" == *"透過 AppleScript 執行 JavaScript 的功能已關閉"* ]]; then
+    REASON="chrome_javascript_disabled"
+    DETAIL="Chrome 未允許 Apple 事件 JavaScript；點擊前停止，保留全域保護。$CALENDAR_BASELINE_ERROR"
+    persist_automation_block "$REASON" "$TS"
+    write_result
+    exit "$CHROME_DISABLED_EXIT"
+  fi
   if [[ -n "$CALENDAR_BASELINE_ERROR" ]]; then
     REASON="calendar_probe_error"
     DETAIL="104 今天出勤列探針執行失敗；未執行打卡或原生備援。錯誤：$CALENDAR_BASELINE_ERROR"
@@ -789,7 +808,7 @@ if ! calendar_baseline_ready; then
     REASON="calendar_baseline_not_ready"
     DETAIL="104 今日完整歷程尚未穩定載入，或缺乏可見今日明細的「本日無打卡資料」證據；未執行打卡或原生備援。"
     # 保留最後一筆唯讀頁面快照，供定位 DOM 變更或載入異常。
-    RESULT="${BASELINE_RESULT:-{}}"
+    RESULT="$BASELINE_RESULT"
   fi
   persist_automation_block "$REASON" "$TS"
   write_result
@@ -840,13 +859,14 @@ set +e
 RESULT="$(
   osascript \
     -e 'set jsSource to read POSIX file "'"$JS_FILE"'" as «class utf8»' \
+    -e 'considering case' \
     -e 'tell application "Google Chrome"' \
     -e 'repeat with windowIndex from 1 to count of windows' \
     -e 'set w to window windowIndex' \
     -e 'repeat with tabIndex from 1 to count of tabs of w' \
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
-    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/") then' \
+    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/" or tabUrl is "https://pro.104.com.tw/psc2?m=b" or tabUrl is "https://pro.104.com.tw/psc2/?m=b") then' \
     -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
     -e 'repeat 20 times' \
     -e 'if loading of t is false then exit repeat' \
@@ -865,6 +885,7 @@ RESULT="$(
     -e 'end repeat' \
     -e 'error "104 pinned home tab unavailable"' \
     -e 'end tell' \
+    -e 'end considering' \
     2>"$OSASCRIPT_ERROR_FILE"
 )"
 osascript_exit="$?"
@@ -946,13 +967,14 @@ set +e
 CONFIRM_RESULT="$(
   osascript \
     -e 'set jsSource to read POSIX file "'"$CONFIRM_JS_FILE"'" as «class utf8»' \
+    -e 'considering case' \
     -e 'tell application "Google Chrome"' \
     -e 'repeat with windowIndex from 1 to count of windows' \
     -e 'set w to window windowIndex' \
     -e 'repeat with tabIndex from 1 to count of tabs of w' \
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
-    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/") then' \
+    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/" or tabUrl is "https://pro.104.com.tw/psc2?m=b" or tabUrl is "https://pro.104.com.tw/psc2/?m=b") then' \
     -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
     -e 'repeat with focusIndex from 1 to count of tabs of w' \
     -e 'if (id of tab focusIndex of w as text) is "'"$TARGET_TAB_ID"'" then' \
@@ -967,6 +989,7 @@ CONFIRM_RESULT="$(
     -e 'end repeat' \
     -e 'return "{\"closed\":false,\"reason\":\"no_existing_pro_104_tab\"}"' \
     -e 'end tell' \
+    -e 'end considering' \
     2>"$OSASCRIPT_ERROR_FILE"
 )"
 confirm_exit="$?"

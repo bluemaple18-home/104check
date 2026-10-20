@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 只接受唯一出勤首頁；請假／其他模組不得成為操作目標。
+# 只接受唯一出勤首頁及實測首頁重載參數 m=b；不接受其他模組或任意 query。
 if [[ "${1:-}" == "--resolve-only" ]]; then
   osascript \
+    -e 'considering case' \
     -e 'tell application "Google Chrome"' \
     -e 'set homeIDs to {}' \
     -e 'repeat with w in windows' \
     -e 'repeat with t in tabs of w' \
-    -e 'if URL of t is "https://pro.104.com.tw/psc2" or URL of t is "https://pro.104.com.tw/psc2/" then set end of homeIDs to id of t' \
+    -e 'if URL of t is "https://pro.104.com.tw/psc2" or URL of t is "https://pro.104.com.tw/psc2/" or URL of t is "https://pro.104.com.tw/psc2?m=b" or URL of t is "https://pro.104.com.tw/psc2/?m=b" then set end of homeIDs to id of t' \
     -e 'end repeat' \
     -e 'end repeat' \
     -e 'if (count of homeIDs) is not 1 then error "104 home tab missing or ambiguous"' \
     -e 'return item 1 of homeIDs' \
-    -e 'end tell'
+    -e 'end tell' \
+    -e 'end considering'
   exit
 fi
 TARGET_TAB_ID="${TIMECARD_TARGET_TAB_ID:-$(bash "$0" --resolve-only)}"
@@ -112,11 +114,12 @@ osascript \
   -e 'end tell' \
   -e 'end closeInspection' \
   -e 'set jsSource to read POSIX file "'"$JS_FILE"'" as «class utf8»' \
+  -e 'considering case' \
   -e 'set markerURL to "'"$INSPECTION_MARKER"'"' \
   -e 'tell application "Google Chrome"' \
   -e 'repeat with w in windows' \
   -e 'repeat with t in tabs of w' \
-  -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (URL of t is "https://pro.104.com.tw/psc2" or URL of t is "https://pro.104.com.tw/psc2/") then' \
+  -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (URL of t is "https://pro.104.com.tw/psc2" or URL of t is "https://pro.104.com.tw/psc2/" or URL of t is "https://pro.104.com.tw/psc2?m=b" or URL of t is "https://pro.104.com.tw/psc2/?m=b") then' \
   -e 'if "'"${1:-}"'" is not "--fresh" then return execute (tab id "'"$TARGET_TAB_ID"'" of w) javascript jsSource' \
   -e 'set sourceWindowID to id of w' \
   -e 'set w to window id sourceWindowID' \
@@ -161,4 +164,5 @@ osascript \
   -e 'end repeat' \
   -e 'end repeat' \
   -e 'error "104 home tab not found"' \
-  -e 'end tell'
+  -e 'end tell' \
+  -e 'end considering'

@@ -23,6 +23,9 @@ if state.get("date") != today:
 
 previous = str(state.pop("automationBlockedReason", "") or "")
 state.pop("automationBlockedAt", None)
+# 明確解除頁面保護時同步解除兩個事件的點擊前阻擋；不清除 unknown／完成旗標。
+state.pop("automationBlockedArriveReason", None)
+state.pop("automationBlockedLeaveReason", None)
 
 os.makedirs(os.path.dirname(path), exist_ok=True)
 temporary = f"{path}.tmp"

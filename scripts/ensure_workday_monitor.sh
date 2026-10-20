@@ -113,8 +113,18 @@ except Exception:
 if state.get("date") != today:
     print("stale false false -")
 else:
+    event = "Arrive" if int(current_minutes) < int(checkout_minutes) else "Leave"
     reason = state.get("automationBlockedReason")
-    unknown_field = "punchOutcomeUnknownArrive" if int(current_minutes) < int(checkout_minutes) else "punchOutcomeUnknownLeave"
+    # 舊版只在非空時戳唯一相等時縮小 scope；無法推斷就保留全域阻擋。
+    if reason in ("calendar_baseline_not_ready", "calendar_probe_error"):
+        at = state.get("automationBlockedAt")
+        arrive = isinstance(at, str) and bool(at) and at == state.get("lastArriveAttemptAt")
+        leave = isinstance(at, str) and bool(at) and at == state.get("lastLeaveAttemptAt")
+        if arrive != leave and arrive != (event == "Arrive"):
+            reason = None
+    if not reason:
+        reason = state.get("automationBlocked" + event + "Reason")
+    unknown_field = "punchOutcomeUnknown" + event
     if not reason and state.get(unknown_field) is True:
         reason = "punch_outcome_unknown"
     print(

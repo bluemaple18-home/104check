@@ -86,10 +86,33 @@ struct AgentState: Codable {
     var lastLeaveAttemptAt: String?
     var automationBlockedReason: String?
     var automationBlockedAt: String?
+    var automationBlockedArriveReason: String?
+    var automationBlockedLeaveReason: String?
     var punchOutcomeUnknownArrive: Bool?
     var punchOutcomeUnknownArriveAt: String?
     var punchOutcomeUnknownLeave: Bool?
     var punchOutcomeUnknownLeaveAt: String?
+
+    func scopedBlockReason(event: String) -> String? {
+        event == "arrive" ? automationBlockedArriveReason : automationBlockedLeaveReason
+    }
+
+    func blocksAutomation(event: String) -> Bool {
+        if let reason = automationBlockedReason, !reason.isEmpty {
+            // 舊版 baseline/probe 只在非空時戳唯一相等時縮小 scope；不改寫磁碟欄位。
+            if ["calendar_baseline_not_ready", "calendar_probe_error"].contains(reason),
+               let at = automationBlockedAt, !at.isEmpty {
+                let arrive = at == lastArriveAttemptAt
+                let leave = at == lastLeaveAttemptAt
+                if arrive != leave {
+                    if arrive == (event == "arrive") { return true }
+                    return scopedBlockReason(event: event)?.isEmpty == false
+                }
+            }
+            return true
+        }
+        return scopedBlockReason(event: event)?.isEmpty == false
+    }
 
     mutating func recordPunchOutcomeUnknown(event: String, at timestamp: String) {
         switch event {
@@ -309,7 +332,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         state.lastSeenAt = nowString
 
         if isWorkday(now), !state.didArrive {
-            guard shouldAttemptCommand(lastAttemptAt: state.lastArriveAttemptAt, outcomeUnknown: state.punchOutcomeUnknownArrive, now: now) else {
+            guard shouldAttemptCommand(event: "arrive", lastAttemptAt: state.lastArriveAttemptAt, outcomeUnknown: state.punchOutcomeUnknownArrive, now: now) else {
                 saveState()
                 return
             }
@@ -324,8 +347,11 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
                     stopMonitor(reason: "arrive_completed")
                 }
             } else if let reason = result.terminalBlockReason {
-                state.automationBlockedReason = reason
-                state.automationBlockedAt = formatter.string(from: now)
+                // exit25 已落盤同事件點擊前保護時，不升級成全域阻擋。
+                if result.exitCode != 25 || !hasScopedPreClickBlockOnDisk(event: "arrive") {
+                    state.automationBlockedReason = reason
+                    state.automationBlockedAt = formatter.string(from: now)
+                }
                 saveState()
                 stopMonitor(reason: "arrive_blocked_\(reason)")
             } else if let reason = result.terminalStopReason {
@@ -371,7 +397,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             return
         }
 
-        guard shouldAttemptCommand(lastAttemptAt: state.lastLeaveAttemptAt, outcomeUnknown: state.punchOutcomeUnknownLeave, now: now) else {
+        guard shouldAttemptCommand(event: "leave", lastAttemptAt: state.lastLeaveAttemptAt, outcomeUnknown: state.punchOutcomeUnknownLeave, now: now) else {
             return
         }
         state.lastLeaveAttemptAt = formatter.string(from: now)
@@ -385,8 +411,11 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
                 stopMonitor(reason: "leave_completed")
             }
         } else if let reason = result.terminalBlockReason {
-            state.automationBlockedReason = reason
-            state.automationBlockedAt = formatter.string(from: now)
+            // exit25 已落盤同事件點擊前保護時，不升級成全域阻擋。
+            if result.exitCode != 25 || !hasScopedPreClickBlockOnDisk(event: "leave") {
+                state.automationBlockedReason = reason
+                state.automationBlockedAt = formatter.string(from: now)
+            }
             saveState()
             stopMonitor(reason: "leave_blocked_\(reason)")
         } else if let reason = result.terminalStopReason {
@@ -424,9 +453,9 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         }
     }
 
-    private func shouldAttemptCommand(lastAttemptAt: String?, outcomeUnknown: Bool?, now: Date) -> Bool {
-        // 同事件結果不明跨重啟不重送；人工處理中的 automation 阻擋仍為全域。
-        guard state.automationBlockedReason?.isEmpty != false,
+    private func shouldAttemptCommand(event: String, lastAttemptAt: String?, outcomeUnknown: Bool?, now: Date) -> Bool {
+        // 同事件結果不明與 scoped 阻擋跨重啟不重送；其他全域保護照常生效。
+        guard !state.blocksAutomation(event: event),
               outcomeUnknown != true else {
             return false
         }
@@ -435,6 +464,15 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             return true
         }
         return now.timeIntervalSince(lastAttemptDate) >= commandRetrySeconds
+    }
+
+    private func hasScopedPreClickBlockOnDisk(event: String) -> Bool {
+        guard let statePath,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: statePath)),
+              let disk = try? JSONDecoder().decode(AgentState.self, from: data),
+              disk.date == state.date,
+              let reason = disk.scopedBlockReason(event: event) else { return false }
+        return ["calendar_baseline_not_ready", "calendar_probe_error"].contains(reason)
     }
 
     private func runCommand(_ command: String?, event: String) -> CommandResult {
@@ -615,6 +653,12 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             }
             if disk.punchOutcomeUnknownLeave == true {
                 state.recordPunchOutcomeUnknown(event: "leave", at: disk.punchOutcomeUnknownLeaveAt ?? formatter.string(from: clock()))
+            }
+            if let reason = disk.automationBlockedArriveReason, !reason.isEmpty {
+                state.automationBlockedArriveReason = reason
+            }
+            if let reason = disk.automationBlockedLeaveReason, !reason.isEmpty {
+                state.automationBlockedLeaveReason = reason
             }
             if let reason = disk.automationBlockedReason, !reason.isEmpty {
                 state.automationBlockedReason = reason
