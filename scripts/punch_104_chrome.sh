@@ -156,12 +156,12 @@ persist_automation_block() {
   local reason="$1"
   local blocked_at="$2"
 
-  python3 - "$STATE_PATH" "$TODAY" "$reason" "$blocked_at" "$EVENT" <<'PY'
+  python3 - "$STATE_PATH" "$TODAY" "$reason" "$blocked_at" "$EVENT" "${TIMECARD_AUTOMATIC:-false}" <<'PY'
 import json
 import os
 import sys
 
-path, today, reason, blocked_at, event = sys.argv[1:]
+path, today, reason, blocked_at, event, automatic = sys.argv[1:]
 payload = {}
 try:
     with open(path, encoding="utf-8") as handle:
@@ -177,8 +177,12 @@ if payload.get("date") != today:
     }
 
 # 僅點擊前 baseline/probe 失敗可以限制於單一事件；其他保護仍是全域。
-if reason in ("calendar_baseline_not_ready", "calendar_probe_error") and event in ("arrive", "leave"):
+if reason in ("home_tab_unavailable", "calendar_baseline_not_ready", "calendar_probe_error") and event in ("arrive", "leave"):
     payload["automationBlocked" + event.capitalize() + "Reason"] = reason
+    if automatic == "true":
+        field = "preClickFailureCount" + event.capitalize()
+        count = payload.get(field, 0)
+        payload[field] = min(count + 1, 3) if type(count) is int and count >= 0 else 3
 else:
     payload["automationBlockedReason"] = reason
     payload["automationBlockedAt"] = blocked_at
@@ -190,6 +194,10 @@ with open(temporary, "w", encoding="utf-8") as handle:
     handle.write("\n")
 os.replace(temporary, path)
 PY
+  if [[ "${TIMECARD_AUTOMATIC:-false}" == "true" && "$reason" =~ ^(home_tab_unavailable|calendar_baseline_not_ready|calendar_probe_error)$ ]]; then
+    retry_block="$(python3 "$SCRIPT_DIR/timecard_block.py" "$STATE_PATH" "$TODAY" "$EVENT")"
+    [[ -n "$retry_block" ]] || NOTIFY_ENABLED=false
+  fi
 }
 
 persist_punch_outcome_unknown() {
@@ -307,30 +315,7 @@ if ! acquire_punch_lock; then
   exit "$LOCK_BUSY_EXIT"
 fi
 
-blocked_reason="$(
-  if [[ -f "$STATE_PATH" ]]; then
-    python3 - "$STATE_PATH" "$TODAY" "$EVENT" <<'PY'
-import json
-import sys
-
-path, today, event = sys.argv[1:]
-try:
-    with open(path, encoding="utf-8") as handle:
-        state = json.load(handle)
-except Exception:
-    raise SystemExit
-
-if state.get("date") == today:
-    reason = state.get("automationBlockedReason")
-    if reason in ("calendar_baseline_not_ready", "calendar_probe_error"):
-        at = state.get("automationBlockedAt")
-        matches = [e for e in ("arrive", "leave") if at and state.get("last" + e.capitalize() + "AttemptAt") == at]
-        if len(matches) == 1 and matches[0] != event:
-            reason = None
-    print(str(reason or state.get("automationBlocked" + event.capitalize() + "Reason") or ""))
-PY
-  fi
-)"
+blocked_reason="$(python3 "$SCRIPT_DIR/timecard_block.py" "$STATE_PATH" "$TODAY" "$EVENT" --preflight-only)"
 if [[ -n "$blocked_reason" ]]; then
   STATUS="skipped"
   REASON="automation_blocked"
@@ -622,6 +607,7 @@ calendar_snapshot() {
   local reload="$1"
 
   osascript \
+      -e "$(cat "$SCRIPT_DIR/104_home.applescript")" \
       -e 'set jsSource to read POSIX file "'"$CALENDAR_JS_FILE"'" as «class utf8»' \
       -e 'considering case' \
       -e 'tell application "Google Chrome"' \
@@ -630,7 +616,7 @@ calendar_snapshot() {
       -e 'repeat with tabIndex from 1 to count of tabs of w' \
       -e 'set t to tab tabIndex of w' \
       -e 'set tabUrl to URL of t' \
-      -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/" or tabUrl is "https://pro.104.com.tw/psc2?m=b" or tabUrl is "https://pro.104.com.tw/psc2/?m=b") then' \
+      -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (my isHomeURL(tabUrl)) then' \
     -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
       -e 'if "'"$reload"'" = "true" then set URL of t to tabUrl' \
       -e 'repeat 20 times' \
@@ -788,6 +774,7 @@ fi
 # 在任何頁面讀取／點擊前固定分頁；後續不按分頁順序重新猜測。
 if ! TARGET_TAB_ID="$(bash "$SCRIPT_DIR/inspect_104_dom.sh" --resolve-only 2>"$OSASCRIPT_ERROR_FILE")" || [[ ! "$TARGET_TAB_ID" =~ ^[0-9]+$ ]]; then
   REASON="home_tab_unavailable"
+  persist_automation_block "$REASON" "$TS"
   DETAIL="104 出勤首頁不存在或不唯一；未執行打卡。$(tail -c 1000 "$OSASCRIPT_ERROR_FILE")"
   write_result
   exit "$PAGE_CONTRACT_BROKEN_EXIT"
@@ -858,6 +845,7 @@ persist_punch_outcome_unknown "$TS"
 set +e
 RESULT="$(
   osascript \
+      -e "$(cat "$SCRIPT_DIR/104_home.applescript")" \
     -e 'set jsSource to read POSIX file "'"$JS_FILE"'" as «class utf8»' \
     -e 'considering case' \
     -e 'tell application "Google Chrome"' \
@@ -866,7 +854,7 @@ RESULT="$(
     -e 'repeat with tabIndex from 1 to count of tabs of w' \
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
-    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/" or tabUrl is "https://pro.104.com.tw/psc2?m=b" or tabUrl is "https://pro.104.com.tw/psc2/?m=b") then' \
+    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (my isHomeURL(tabUrl)) then' \
     -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
     -e 'repeat 20 times' \
     -e 'if loading of t is false then exit repeat' \
@@ -966,6 +954,7 @@ printf '' >"$OSASCRIPT_ERROR_FILE"
 set +e
 CONFIRM_RESULT="$(
   osascript \
+      -e "$(cat "$SCRIPT_DIR/104_home.applescript")" \
     -e 'set jsSource to read POSIX file "'"$CONFIRM_JS_FILE"'" as «class utf8»' \
     -e 'considering case' \
     -e 'tell application "Google Chrome"' \
@@ -974,7 +963,7 @@ CONFIRM_RESULT="$(
     -e 'repeat with tabIndex from 1 to count of tabs of w' \
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
-    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (tabUrl is "https://pro.104.com.tw/psc2" or tabUrl is "https://pro.104.com.tw/psc2/" or tabUrl is "https://pro.104.com.tw/psc2?m=b" or tabUrl is "https://pro.104.com.tw/psc2/?m=b") then' \
+    -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (my isHomeURL(tabUrl)) then' \
     -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
     -e 'repeat with focusIndex from 1 to count of tabs of w' \
     -e 'if (id of tab focusIndex of w as text) is "'"$TARGET_TAB_ID"'" then' \

@@ -1,18 +1,47 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${1:-}" == "--ready" ]]; then
+  fixed_id="$(bash "$0" --resolve-only)"
+  TIMECARD_TARGET_TAB_ID="$fixed_id" python3 - "$0" "${TODAY:-$(date +%F)}" <<'PY_READY'
+import json
+import subprocess
+import sys
+
+previous = None
+try:
+    for _ in range(2):
+        # 由既有inspection的錯誤handler收回自建分頁，不在外層只殺父shell而留下Chrome操作。
+        result = subprocess.run(["bash", sys.argv[1], "--fresh"], capture_output=True, text=True, check=True)
+        snapshot = json.loads(result.stdout)["calendar"]
+        history = snapshot.get("history")
+        if not isinstance(history, dict) or history.get("date") != sys.argv[2] or not isinstance(history.get("times"), list):
+            raise ValueError("當日完整明細尚未就緒")
+        if previous is not None and previous != history:
+            raise ValueError("當日完整明細尚未穩定")
+        previous = history
+    print(json.dumps({"ready": True, "reason": "session_ready"}))
+except (ValueError, KeyError, subprocess.SubprocessError) as error:
+    print(json.dumps({"ready": False, "reason": "calendar_baseline_not_ready", "detail": str(error)}))
+    raise SystemExit(1)
+PY_READY
+  exit
+fi
+
 # 只接受唯一出勤首頁及實測首頁重載參數 m=b；不接受其他模組或任意 query。
 if [[ "${1:-}" == "--resolve-only" ]]; then
   osascript \
+    -e "$(cat "$(dirname "$0")/104_home.applescript")" \
     -e 'considering case' \
     -e 'tell application "Google Chrome"' \
     -e 'set homeIDs to {}' \
     -e 'repeat with w in windows' \
     -e 'repeat with t in tabs of w' \
-    -e 'if URL of t is "https://pro.104.com.tw/psc2" or URL of t is "https://pro.104.com.tw/psc2/" or URL of t is "https://pro.104.com.tw/psc2?m=b" or URL of t is "https://pro.104.com.tw/psc2/?m=b" then set end of homeIDs to id of t' \
+    -e 'if my isHomeURL(URL of t) then set end of homeIDs to id of t' \
     -e 'end repeat' \
     -e 'end repeat' \
-    -e 'if (count of homeIDs) is not 1 then error "104 home tab missing or ambiguous"' \
+    -e 'if (count of homeIDs) is 0 then error "104 home tab missing"' \
+    -e 'if (count of homeIDs) is greater than 1 then error "104 home tab ambiguous"' \
     -e 'return item 1 of homeIDs' \
     -e 'end tell' \
     -e 'end considering'
@@ -113,13 +142,14 @@ osascript \
   -e 'end repeat' \
   -e 'end tell' \
   -e 'end closeInspection' \
+  -e "$(cat "$(dirname "$0")/104_home.applescript")" \
   -e 'set jsSource to read POSIX file "'"$JS_FILE"'" as «class utf8»' \
   -e 'considering case' \
   -e 'set markerURL to "'"$INSPECTION_MARKER"'"' \
   -e 'tell application "Google Chrome"' \
   -e 'repeat with w in windows' \
   -e 'repeat with t in tabs of w' \
-  -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (URL of t is "https://pro.104.com.tw/psc2" or URL of t is "https://pro.104.com.tw/psc2/" or URL of t is "https://pro.104.com.tw/psc2?m=b" or URL of t is "https://pro.104.com.tw/psc2/?m=b") then' \
+  -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (my isHomeURL(URL of t)) then' \
   -e 'if "'"${1:-}"'" is not "--fresh" then return execute (tab id "'"$TARGET_TAB_ID"'" of w) javascript jsSource' \
   -e 'set sourceWindowID to id of w' \
   -e 'set w to window id sourceWindowID' \

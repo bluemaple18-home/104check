@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/scripts" "$TMP/logs" "$TMP/bin"
+cp "$ROOT/scripts/timecard_block.py" "$TMP/scripts/"
 cp "$ROOT"/scripts/{start_arrive_monitor,start_leave_monitor,ensure_workday_monitor,stop_mismatched_presence_monitor}.sh "$TMP/scripts/"
 printf '#!/bin/bash\nexit 1\n' > "$TMP/scripts/is_skip_date.sh"
 printf '#!/bin/bash\nexit 0\n' > "$TMP/scripts/cleanup_logs.sh"

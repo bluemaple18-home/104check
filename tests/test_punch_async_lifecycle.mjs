@@ -82,7 +82,13 @@ const makeElement = (text) => ({
   scrollIntoView(){}, closest(){return this;},
 });
 const punch = makeElement("打卡");
-punch.click = () => {s.clicks++; s.elapsed=0;};
+punch.click = () => {
+  s.clicks++; s.elapsed=0;
+  if (s.recoverAfterFirst) {
+    // 故障等待後的伺服器新增時間必須依當次點擊時計算，不能仍用等待前的固定09:32:05。
+    s.newTime=new Date(now + 8*3600000 + s.latency*1000).toISOString().slice(11,19);
+  }
+};
 const confirm = makeElement("確定");
 confirm.click = () => {s.confirmClicks++; s.confirmed=true;};
 const widget = makeElement(busy() ? "打卡中..." : "打卡");
@@ -149,6 +155,9 @@ function runCase(options = {}) {
     copyFileSync(source, join(temp, "scripts", "punch_104_chrome.sh"));
     copyFileSync(join(root, "scripts", "is_skip_date.sh"), join(temp, "scripts", "is_skip_date.sh"));
     copyFileSync(join(root, "scripts", "inspect_104_dom.sh"), join(temp, "scripts", "inspect_104_dom.sh"));
+    for (const name of ["timecard_block.py", "104_home.applescript"]) {
+      copyFileSync(join(root, "scripts", name), join(temp, "scripts", name));
+    }
     for (const name of ["prepare_chrome_for_timecard.sh", "report_timecard_status.sh"]) {
       writeFileSync(join(temp, "scripts", name), "#!/bin/bash\nexit 0\n");
     }
@@ -193,7 +202,18 @@ function runCase(options = {}) {
       retryClicks=JSON.parse(readFileSync(statePath,"utf8")).clicks;
       retryRecord=JSON.parse(readFileSync(join(temp,"logs","104_punch.jsonl"),"utf8").trim().split("\n").at(-1));
     }
-    return {exit:proc.status,browser,record,stderr:proc.stderr,nativeState,retryExit,retryClicks,retryRecord,notifications:readFileSync(reportCapture,"utf8")};
+    const preClickRuns=[];
+    for (let i=1; i<(options.preClickAttempts || 1); i++) {
+      if (options.recoverAfterFirst) {
+        const state=JSON.parse(readFileSync(statePath,"utf8"));
+        state.noDetail=false;
+        writeFileSync(statePath,JSON.stringify(state));
+      }
+      const retry=spawnSync("/bin/bash",[join(temp,"scripts","punch_104_chrome.sh")],{env,encoding:"utf8",timeout:30000});
+      assert.ifError(retry.error);
+      preClickRuns.push({exit:retry.status,browser:JSON.parse(readFileSync(statePath,"utf8")),state:JSON.parse(readFileSync(join(temp,"logs","presence_state.json"),"utf8"))});
+    }
+    return {exit:proc.status,browser,record,stderr:proc.stderr,nativeState,retryExit,retryClicks,retryRecord,preClickRuns,notifications:readFileSync(reportCapture,"utf8")};
   } finally { rmSync(temp,{recursive:true,force:true}); }
 }
 
@@ -499,3 +519,22 @@ test("baseline 失敗保留有效最後快照而非多出右括號", () => {
   assert.equal(r.nativeState.automationBlockedArriveReason,"calendar_baseline_not_ready");
   assert.equal(r.nativeState.automationBlockedReason,undefined);
 });
+
+for (const event of ["arrive","leave"]) {
+  test(event+" 點擊前失敗跨子程序最多三次，耗盡才通知且不全域鎖", () => {
+    const r=runCase({event,automatic:true,noDetail:true,preClickAttempts:4});
+    const scope=event==="arrive" ? "Arrive" : "Leave";
+    assert.equal(r.exit,25,JSON.stringify(r));
+    assert.deepEqual(r.preClickRuns.map(x=>x.exit),[25,25,26]);
+    assert.deepEqual(r.preClickRuns.map(x=>x.state["preClickFailureCount"+scope]),[2,3,3]);
+    assert.ok(r.preClickRuns.every(x=>x.browser.clicks===0 && !x.state.automationBlockedReason));
+    assert.equal(r.notifications,"notify\n");
+  });
+  test(event+" 點擊前故障恢復後只成功一次，重啟不重打", () => {
+    const r=runCase({event,automatic:true,noDetail:true,keepFirstArrive:true,recoverAfterFirst:true,preClickAttempts:3});
+    assert.equal(r.exit,25,JSON.stringify(r));
+    assert.deepEqual(r.preClickRuns.map(x=>x.exit),[0,0],JSON.stringify(r));
+    assert.deepEqual(r.preClickRuns.map(x=>x.browser.clicks),[1,1]);
+    assert.ok(r.preClickRuns.every(x=>x.state[event==="arrive" ? "didArrive" : "didLeave"]));
+  });
+}

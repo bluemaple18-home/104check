@@ -78,6 +78,18 @@ struct ScanEvent: Codable {
 }
 
 struct AgentState: Codable {
+    // 新增計數欄位即使損壞也只耗盡重試，不得使整份舊state解碼失敗而遺失unknown。
+    struct RetryCount: Codable {
+        let value: Int
+        init(_ value: Int) { self.value = value }
+        init(from decoder: Decoder) throws {
+            value = (try? decoder.singleValueContainer().decode(Int.self)) ?? 3
+        }
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            try container.encode(value)
+        }
+    }
     var date: String
     var didArrive: Bool
     var didLeave: Bool
@@ -92,9 +104,19 @@ struct AgentState: Codable {
     var punchOutcomeUnknownArriveAt: String?
     var punchOutcomeUnknownLeave: Bool?
     var punchOutcomeUnknownLeaveAt: String?
+    var preClickFailureCountArrive: RetryCount?
+    var preClickFailureCountLeave: RetryCount?
 
     func scopedBlockReason(event: String) -> String? {
         event == "arrive" ? automationBlockedArriveReason : automationBlockedLeaveReason
+    }
+
+    private func scopedBlockStops(event: String) -> Bool {
+        guard let reason = scopedBlockReason(event: event), !reason.isEmpty else { return false }
+        let count = event == "arrive" ? preClickFailureCountArrive : preClickFailureCountLeave
+        if ["home_tab_unavailable", "calendar_baseline_not_ready", "calendar_probe_error"].contains(reason),
+           let count, count.value > 0, count.value < 3 { return false }
+        return true
     }
 
     func blocksAutomation(event: String) -> Bool {
@@ -106,12 +128,12 @@ struct AgentState: Codable {
                 let leave = at == lastLeaveAttemptAt
                 if arrive != leave {
                     if arrive == (event == "arrive") { return true }
-                    return scopedBlockReason(event: event)?.isEmpty == false
+                    return scopedBlockStops(event: event)
                 }
             }
             return true
         }
-        return scopedBlockReason(event: event)?.isEmpty == false
+        return scopedBlockStops(event: event)
     }
 
     mutating func recordPunchOutcomeUnknown(event: String, at timestamp: String) {
@@ -472,7 +494,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
               let disk = try? JSONDecoder().decode(AgentState.self, from: data),
               disk.date == state.date,
               let reason = disk.scopedBlockReason(event: event) else { return false }
-        return ["calendar_baseline_not_ready", "calendar_probe_error"].contains(reason)
+        return ["home_tab_unavailable", "calendar_baseline_not_ready", "calendar_probe_error"].contains(reason)
     }
 
     private func runCommand(_ command: String?, event: String) -> CommandResult {
@@ -645,6 +667,12 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         // 子命令可能先落盤保護再遭 SIGKILL；不得以 scanner 舊快取清除同日保護。
         if let data = try? Data(contentsOf: url),
            let disk = try? JSONDecoder().decode(AgentState.self, from: data), disk.date == state.date {
+            if let count = disk.preClickFailureCountArrive {
+                state.preClickFailureCountArrive = AgentState.RetryCount(max(state.preClickFailureCountArrive?.value ?? 0, count.value))
+            }
+            if let count = disk.preClickFailureCountLeave {
+                state.preClickFailureCountLeave = AgentState.RetryCount(max(state.preClickFailureCountLeave?.value ?? 0, count.value))
+            }
             // 已由子命令完成對帳的同日旗標不可被舊快取清除，即使子命令隨後中止。
             state.didArrive = state.didArrive || disk.didArrive
             state.didLeave = state.didLeave || disk.didLeave

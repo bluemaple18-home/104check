@@ -188,6 +188,7 @@ class MonitorTests(unittest.TestCase):
         for name in ('stop_mismatched_presence_monitor', 'start_arrive_monitor', 'start_leave_monitor',
                      'run_arrive_monitor_once', 'run_leave_monitor_once', 'ensure_workday_monitor'):
             shutil.copy(ROOT / ('scripts/' + name + '.sh'), self.root / 'scripts')
+        shutil.copy(ROOT / 'scripts/timecard_block.py', self.root / 'scripts')
         self.native = self.root / 'PresenceNative.app/Contents/MacOS/presence-native'
         self.native.parent.mkdir(parents=True)
         executable(self.native, '#!/bin/bash\nexit 99\n')

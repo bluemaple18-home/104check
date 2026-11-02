@@ -243,20 +243,26 @@ printf '%s' "$js_payload" > "$JS_FILE"
 set +e
 RESULT="$(
   osascript \
+    -e "$(cat "$SCRIPT_DIR/104_home.applescript")" \
     -e 'set jsSource to read POSIX file "'"$JS_FILE"'"' \
     -e 'tell application "Google Chrome"' \
+    -e 'set homeIDs to {}' \
+    -e 'repeat with candidateWindow in windows' \
+    -e 'repeat with candidateTab in tabs of candidateWindow' \
+    -e 'if my isHomeURL(URL of candidateTab) then set end of homeIDs to id of candidateTab' \
+    -e 'end repeat' \
+    -e 'end repeat' \
+    -e 'if (count of homeIDs) is not 1 then return "{\"reason\":\"home_tab_unavailable\"}"' \
     -e 'repeat with windowIndex from 1 to count of windows' \
     -e 'set w to window windowIndex' \
     -e 'repeat with tabIndex from 1 to count of tabs of w' \
     -e 'set t to tab tabIndex of w' \
     -e 'set tabUrl to URL of t' \
-    -e 'if tabUrl starts with "https://pro.104.com.tw/" then' \
+    -e 'if (id of t is item 1 of homeIDs) and (my isHomeURL(tabUrl)) then' \
     -e 'repeat 20 times' \
     -e 'if loading of t is false then exit repeat' \
     -e 'delay 1' \
     -e 'end repeat' \
-    -e 'set active tab index of w to tabIndex' \
-    -e 'set index of w to 1' \
     -e 'return execute t javascript jsSource' \
     -e 'end if' \
     -e 'end repeat' \
@@ -302,8 +308,14 @@ PY
 )"
 
 if [[ "$REASON" == "session_ready" ]]; then
-  STATUS="success"
-  DETAIL="session_ready"
+  # 與提交前相同，唯一出勤頁及穩定當日完整明細才算就緒。
+  if readiness="$(bash "$SCRIPT_DIR/inspect_104_dom.sh" --ready 2>"$OSASCRIPT_ERROR_FILE")"; then
+    STATUS="success"
+    DETAIL="session_ready"
+  else
+    REASON="calendar_baseline_not_ready"
+    DETAIL="出勤入口可讀，但當日完整明細尚未穩定；未提交。${readiness:-}"
+  fi
 elif [[ "$REASON" == "login_required" ]]; then
   DETAIL='104 登入失效：已停止自動打卡。請重新登入後執行 bash scripts/clear_timecard_block.sh；guard 會在下次巡檢恢復。'
   persist_automation_block "$REASON"

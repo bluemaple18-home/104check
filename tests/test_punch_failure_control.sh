@@ -12,6 +12,7 @@ BIN_DIR="$TMP_DIR/bin"
 # 入口 helper 使用絕對路徑預設，不能只靠 PATH 隔離程序查詢／終止。
 export PRESENCE_PGREP_BIN="$BIN_DIR/pgrep" PRESENCE_PKILL_BIN="$BIN_DIR/pkill"
 mkdir -p "$PROJECT_DIR/scripts" "$PROJECT_DIR/logs" "$PROJECT_DIR/config" "$BIN_DIR"
+cp "$ROOT_DIR/scripts/timecard_block.py" "$ROOT_DIR/scripts/104_home.applescript" "$PROJECT_DIR/scripts/"
 # 子程序重設 PATH 時仍沿用呼叫測試的 Python。
 ln -s "$(command -v python3)" "$BIN_DIR/python3"
 

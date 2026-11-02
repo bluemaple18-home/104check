@@ -227,6 +227,50 @@ do {
             check(f.calls() == 0, "一般 global 不因唯一時戳或 scoped 欄位降級 \(reason) \(event)")
         }
     }
+    // 明確未提交的可恢復錯誤：計數跨重建保留，最多三次，不擴成全域鎖。
+    for event in ["arrive", "leave"] {
+        let f = try Fixture("preclick-budget-\(event)", arrived: event == "leave", lastSeen: "2026-10-13T09:55:00Z")
+        let script = """
+        #!/bin/bash
+        printf '%s\\n' "$TIMECARD_EVENT" >> "${TIMECARD_STATE_PATH}.calls"
+        /usr/bin/python3 - "$TIMECARD_STATE_PATH" <<'PY_RETRY'
+        import json, sys
+        p=sys.argv[1];s=json.load(open(p));scope="\(event.capitalized)"
+        s["automationBlocked"+scope+"Reason"]="home_tab_unavailable"
+        field="preClickFailureCount"+scope;s[field]=s.get(field,0)+1
+        with open(p,"w") as h: json.dump(s,h)
+        PY_RETRY
+        exit 25
+        """
+        try script.write(to: f.commandURL, atomically: true, encoding: .utf8)
+        if event == "leave" { f.at("18:00:00") }
+        for _ in 0..<5 {
+            let scanner=f.scanner()
+            if event == "arrive" { scanner.receive(f.event()) } else { scanner.evaluateDeparture() }
+            f.now.addTimeInterval(300)
+        }
+        check(f.calls() == 3, "\(event) 點擊前失敗跨重建最多三次")
+        check(try f.state().automationBlockedReason == nil, "\(event) 點擊前錯誤不得升級全域")
+    }
+    let recovery = try Fixture("preclick-recovery")
+    var recoveryData = try JSONSerialization.jsonObject(with: Data(contentsOf: recovery.stateURL)) as! [String: Any]
+    recoveryData["automationBlockedArriveReason"]="home_tab_unavailable"
+    recoveryData["preClickFailureCountArrive"]=1
+    try JSONSerialization.data(withJSONObject: recoveryData).write(to: recovery.stateURL)
+    recovery.scanner().receive(recovery.event())
+    recovery.now.addTimeInterval(300)
+    recovery.scanner().receive(recovery.event())
+    check(try recovery.calls() == 1 && recovery.state().didArrive, "環境恢復後一次成功；重啟不重打")
+    for malformed in ["bad", true, -1] as [Any] {
+        let f = try Fixture("invalid-retry-\(malformed)")
+        var data = try JSONSerialization.jsonObject(with: Data(contentsOf: f.stateURL)) as! [String: Any]
+        data["automationBlockedArriveReason"]="home_tab_unavailable"
+        data["preClickFailureCountArrive"]=malformed
+        data["punchOutcomeUnknownArrive"]=true
+        try JSONSerialization.data(withJSONObject: data).write(to: f.stateURL)
+        f.scanner().receive(f.event())
+        check(try f.calls() == 0 && f.state().punchOutcomeUnknownArrive == true, "無效重試計數不清除unknown")
+    }
     print("native failures=\(failures)")
 } catch { print("測試執行錯誤：\(error)"); exit(2) }
 exit(failures == 0 ? 0 : 1)

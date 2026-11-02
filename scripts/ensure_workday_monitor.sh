@@ -98,11 +98,13 @@ fi
 
 state_summary="$(
   if [[ -f "$STATE_PATH" ]]; then
-    /usr/bin/python3 - "$STATE_PATH" "$TODAY" "$CURRENT_MINUTES" "$checkout_start_minutes" <<'PY' || true
+    /usr/bin/python3 - "$STATE_PATH" "$TODAY" "$CURRENT_MINUTES" "$checkout_start_minutes" "$SCRIPT_DIR" <<'PY' || true
 import json
 import sys
 
-path, today, current_minutes, checkout_minutes = sys.argv[1:]
+path, today, current_minutes, checkout_minutes, script_dir = sys.argv[1:]
+sys.path.insert(0, script_dir)
+from timecard_block import block_reason
 try:
     with open(path, "r", encoding="utf-8") as fh:
         state = json.load(fh)
@@ -114,19 +116,7 @@ if state.get("date") != today:
     print("stale false false -")
 else:
     event = "Arrive" if int(current_minutes) < int(checkout_minutes) else "Leave"
-    reason = state.get("automationBlockedReason")
-    # 舊版只在非空時戳唯一相等時縮小 scope；無法推斷就保留全域阻擋。
-    if reason in ("calendar_baseline_not_ready", "calendar_probe_error"):
-        at = state.get("automationBlockedAt")
-        arrive = isinstance(at, str) and bool(at) and at == state.get("lastArriveAttemptAt")
-        leave = isinstance(at, str) and bool(at) and at == state.get("lastLeaveAttemptAt")
-        if arrive != leave and arrive != (event == "Arrive"):
-            reason = None
-    if not reason:
-        reason = state.get("automationBlocked" + event + "Reason")
-    unknown_field = "punchOutcomeUnknown" + event
-    if not reason and state.get(unknown_field) is True:
-        reason = "punch_outcome_unknown"
+    reason = block_reason(state, today, event.lower())
     print(
         "today",
         str(state.get("didArrive") is True).lower(),

@@ -23,39 +23,7 @@ if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   exit 0
 fi
 
-blocked_reason="$(
-  if [[ -f "$STATE_PATH" ]]; then
-    /usr/bin/python3 - "$STATE_PATH" "$TODAY" <<'PY'
-import json
-import sys
-
-path, today = sys.argv[1:]
-try:
-    with open(path, encoding="utf-8") as handle:
-        state = json.load(handle)
-except Exception:
-    raise SystemExit
-
-if state.get("date") == today:
-    event = "Leave"
-    reason = state.get("automationBlockedReason")
-    # 舊版只在非空時戳唯一相等時縮小 scope；無法推斷就保留全域阻擋。
-    if reason in ("calendar_baseline_not_ready", "calendar_probe_error"):
-        at = state.get("automationBlockedAt")
-        arrive = isinstance(at, str) and bool(at) and at == state.get("lastArriveAttemptAt")
-        leave = isinstance(at, str) and bool(at) and at == state.get("lastLeaveAttemptAt")
-        if arrive != leave and arrive != (event == "Arrive"):
-            reason = None
-    if not reason:
-        reason = state.get("automationBlocked" + event + "Reason")
-    if not reason and state.get("punchOutcomeUnknownLeave") is True:
-        reason = "punch_outcome_unknown"
-    if not reason and state.get("didLeave") is True:
-        reason = "already_completed"
-    print(str(reason or ""))
-PY
-  fi
-)"
+blocked_reason="$(python3 "$SCRIPT_DIR/timecard_block.py" "$STATE_PATH" "$TODAY" leave --completed)"
 if [[ -n "$blocked_reason" ]]; then
   printf 'leave_monitor_blocked reason=%s\n' "$blocked_reason"
   exit 0
