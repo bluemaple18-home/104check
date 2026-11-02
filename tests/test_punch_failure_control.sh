@@ -12,6 +12,8 @@ BIN_DIR="$TMP_DIR/bin"
 # 入口 helper 使用絕對路徑預設，不能只靠 PATH 隔離程序查詢／終止。
 export PRESENCE_PGREP_BIN="$BIN_DIR/pgrep" PRESENCE_PKILL_BIN="$BIN_DIR/pkill"
 mkdir -p "$PROJECT_DIR/scripts" "$PROJECT_DIR/logs" "$PROJECT_DIR/config" "$BIN_DIR"
+# 子程序重設 PATH 時仍沿用呼叫測試的 Python。
+ln -s "$(command -v python3)" "$BIN_DIR/python3"
 
 cp "$ROOT_DIR/scripts/punch_104_chrome.sh" "$PROJECT_DIR/scripts/"
 cp "$ROOT_DIR/scripts/inspect_104_dom.sh" "$PROJECT_DIR/scripts/"
@@ -47,7 +49,7 @@ if [[ "$*" == *'set homeIDs to {}'* ]]; then
   exit
 fi
 if [[ "$*" == *inspect_104_dom* ]]; then
-  "$0" timecard_104_calendar | /usr/bin/python3 -c 'import json,sys; print(json.dumps({"calendar":json.load(sys.stdin)}))'
+  "$0" timecard_104_calendar | python3 -c 'import json,sys; print(json.dumps({"calendar":json.load(sys.stdin)}))'
   exit
 fi
 if [[ "$*" == *timecard_104_calendar* ]]; then
@@ -58,6 +60,13 @@ if [[ "$*" == *timecard_104_calendar* ]]; then
   count=$((count + 1))
   printf '%s\n' "$count" >"$calendar_counter"
   case "${FAKE_OSASCRIPT_MODE:-}" in
+    calendar_append)
+      python3 - "$APPEND_FIXTURE" "$count" <<'PY_APPEND'
+import json, sys
+fixture = json.load(open(sys.argv[1]))
+print(json.dumps(fixture["before" if int(sys.argv[2]) <= 2 else "after"]))
+PY_APPEND
+      ;;
     baseline_calendar_probe_error_*|post_calendar_probe_error_*)
       click_count=0
       [[ -s "$count_file" ]] && click_count="$(cat "$count_file")"
@@ -164,6 +173,19 @@ if [[ "$*" == *timecard_104_calendar* ]]; then
   exit 0
 fi
 case "${FAKE_OSASCRIPT_MODE:-}" in
+  calendar_append)
+    count_file="${OSASCRIPT_COUNTER_FILE:?}"
+    count=0
+    [[ -s "$count_file" ]] && count="$(cat "$count_file")"
+    count=$((count + 1))
+    printf '%s\n' "$count" >"$count_file"
+    if [[ "$count" -eq 1 ]]; then
+      python3 -c 'import json,os; print(json.dumps(json.load(open(os.environ["APPEND_FIXTURE"]))["click"]))'
+    else
+      printf '%s\n' '{"closed":false,"reason":"no_confirmation_needed","dialogCount":0}'
+    fi
+    exit 0
+    ;;
   chrome_disabled)
     printf '%s\n' 'Google Chrome發生錯誤：透過 AppleScript 執行 JavaScript 的功能已關閉。 (12)' >&2
     exit 1
@@ -696,6 +718,71 @@ run_delayed_calendar_reconciliation_case() {
   assert_last_log_field "$result_log" verification calendar_recorded
 }
 
+run_automatic_append_case() {
+  local event="$1" variant="$2" expected_exit="$3" automatic="${4:-true}"
+  local fixture="$TMP_DIR/append.json" counter_file="$TMP_DIR/append-count.txt"
+  local state_path="$PROJECT_DIR/logs/presence_state.json" result_log="$PROJECT_DIR/logs/104_punch.jsonl"
+  : >"$counter_file"
+  rm -f "${counter_file}.calendar"
+  printf '%s\n' '{"date":"2026-10-21","didArrive":false,"didLeave":false}' >"$state_path"
+  python3 - "$fixture" "$event" "$variant" <<'PY_APPEND'
+import copy, json, sys
+path, event, variant = sys.argv[1:]
+before = {"todayRowReady": True, "todayPunchReady": True, "todayTimes": ["09:25"],
+          "history": {"date": "2026-10-21", "times": ["09:25:00"], "arrive": "09:25:00", "leave": None},
+          "observedAt": "2026-10-21T10:02:01Z"}
+if variant in ("duplicates_kept", "duplicate_lost"):
+    before["history"]["times"].append("09:25:00")
+if variant == "stale_leave":
+    before["history"]["times"].append("13:39:00")
+    before["history"]["leave"] = "13:39:00"
+after = copy.deepcopy(before)
+history = after["history"]
+history["times"].append("18:02:00")
+if variant == "no_add": history["times"].pop()
+if variant == "replacement": history["times"].remove("09:25:00")
+if variant == "multi_add": history["times"].append("18:02:01")
+if variant == "duplicate_lost": history["times"].remove("09:25:00")
+if variant == "old_time_added": history["times"][-1] = "09:25:00"
+if variant == "updated_leave": history["leave"] = "18:02:00"
+if variant == "wrong_leave": history["leave"] = "17:00:00"
+if variant == "changed_arrive": history["arrive"] = "18:02:00"
+if variant == "cross_date": history["date"] = "2026-10-22"
+after["todayTimes"] = [t[:5] for t in history["times"]]
+click = {"clicked": True, "event": event, "clickedAt": "2026-10-21T10:01:59Z", "reason": None}
+if variant == "before_click": click["clickedAt"] = "2026-10-21T10:02:01Z"
+if variant == "after_observed": after["observedAt"] = "2026-10-21T10:01:59Z"
+if variant == "cross_midnight": click["clickedAt"] = "2026-10-20T15:59:59Z"
+with open(path, "w") as handle:
+    json.dump({"before": before, "after": after, "click": click}, handle)
+PY_APPEND
+  set +e
+  PATH="$BIN_DIR:/usr/bin:/bin" HOME="$TMP_DIR/home" \
+    FAKE_OSASCRIPT_MODE=calendar_append APPEND_FIXTURE="$fixture" \
+    OSASCRIPT_COUNTER_FILE="$counter_file" REPORT_CAPTURE="$TMP_DIR/report-append.txt" \
+    TIMECARD_REPORT_BIN="$TMP_DIR/report_timecard.sh" TIMECARD_STATE_PATH="$state_path" \
+    TIMECARD_EVENT="$event" TIMECARD_AUTOMATIC="$automatic" \
+    TIMECARD_TIMESTAMP=2026-10-21T10:01:58Z TODAY=2026-10-21 \
+    bash "$PROJECT_DIR/scripts/punch_104_chrome.sh" >"$TMP_DIR/append-output.txt" 2>&1
+  local rc="$?"
+  set -e
+  [[ "$rc" -eq "$expected_exit" ]] || {
+    printf '追加對帳 event=%s variant=%s automatic=%s 預期 exit=%s，實際=%s\n' "$event" "$variant" "$automatic" "$expected_exit" "$rc" >&2
+    cat "$TMP_DIR/append-output.txt" >&2
+    return 1
+  }
+  [[ "$(cat "$counter_file")" -eq 2 ]]
+  if [[ "$expected_exit" -eq 0 ]]; then
+    assert_last_log_field "$result_log" status success
+    assert_last_log_field "$result_log" verification calendar_recorded
+  else
+    assert_last_log_field "$result_log" reason punch_outcome_unknown
+    assert_last_log_field "$result_log" verification not_verified
+  fi
+  printf '追加對帳 PASS event=%s variant=%s automatic=%s exit=%s\n' "$event" "$variant" "$automatic" "$rc"
+  printf '%s\n' '{"date":"2026-07-13","didArrive":false,"didLeave":false}' >"$state_path"
+}
+
 run_calendar_replacement_case() {
   local report_capture="$TMP_DIR/report-calendar-replacement.txt"
   local counter_file="$TMP_DIR/osascript-calendar-replacement-count.txt"
@@ -1036,6 +1123,19 @@ run_ui_success_case
 run_timeout_no_second_click_case
 run_calendar_reconciliation_case
 run_delayed_calendar_reconciliation_case
+for event in arrive leave; do
+  for variant in stale_null stale_leave updated_leave duplicates_kept; do
+    run_automatic_append_case "$event" "$variant" 0
+  done
+  for variant in no_add replacement multi_add duplicate_lost old_time_added wrong_leave changed_arrive cross_date before_click after_observed cross_midnight; do
+    run_automatic_append_case "$event" "$variant" 24
+  done
+done
+run_automatic_append_case manual stale_null 24
+run_automatic_append_case manual updated_leave 0
+run_automatic_append_case arrive stale_null 24 false
+run_automatic_append_case leave stale_null 24 false
+run_automatic_append_case unknown stale_null 24
 run_calendar_replacement_case
 run_empty_today_baseline_case
 run_empty_today_baseline_case empty_today_row_without_punch_then_recorded

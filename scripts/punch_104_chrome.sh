@@ -700,9 +700,9 @@ try:
         event = matched[0]
     other = "leave" if event == "arrive" else "arrive"
     if automatic_event and before["arrive"] is not None:
-        # 自動事件由 BLE 決定；104 保留首筆上班，追加打卡可能只更新末筆下班。
-        if after["arrive"] != before["arrive"] or after["leave"] != added[0]:
-            raise ValueError("追加紀錄與首筆上班及末筆下班不一致")
+        # 自動事件由 BLE 決定；完整歷程證明追加，摘要下班可尚未更新或等於新增時間。
+        if after["arrive"] != before["arrive"] or after["leave"] not in (before["leave"], added[0]):
+            raise ValueError("追加紀錄與首筆上班及下班摘要不一致")
     elif after[event] != added[0] or before[event] == after[event] or before[other] != after[other]:
         raise ValueError("新增紀錄與事件欄位不一致")
     # 不以事件起始 TS 代替點擊；以 104 紀錄提供的秒精度比較，不額外放寬時間窗。
