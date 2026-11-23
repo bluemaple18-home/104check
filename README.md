@@ -1,11 +1,11 @@
 # 104 打卡輔助原型
 
-目前階段只做「附近裝置偵測」，不會登入 104、不會打卡。
+本專案包含附近裝置偵測與 104 打卡流程，正式打卡使用目前 Chrome 的登入狀態與 AppleScript。
 
 ## 目標
 
-- 主目標：偵測 `MattPRO17` 是否在 Mac mini 附近或同網路。
-- 輔助目標：可選擇把 `郭家維的 MacBook Air` 當成第二訊號。
+- 主目標：偵測 `ExampleBeacon` 是否在 Mac mini 附近或同網路。
+- 輔助目標：可選擇把 `範例使用者的 MacBook Air` 當成第二訊號。
 - 每次偵測都寫入 `logs/presence.jsonl`，用來判斷訊號穩定度。
 
 ## 執行
@@ -24,6 +24,8 @@ python3 scripts/probe_presence.py --watch 30
 
 ## 原生 BLE 掃描
 
+正式 App 使用固定程式簽章憑證，建置前以 `git config --local presence.signingIdentity <憑證的40位SHA-1>` 設定，或傳入 `PRESENCE_SIGNING_IDENTITY`。缺少可用身分即停止，不退回臨時簽章，避免每版內容雜湊改變造成重新授權。憑證及私鑰由本機鑰匙圈管理，不放進儲存庫；首次切換身分仍須完成 macOS 授權，之後須以不同版本驗證授權能否保留。
+
 ```bash
 cd <repo-root>
 swift run presence-native --seconds 30 --all
@@ -33,7 +35,7 @@ swift run presence-native --seconds 30 --all
 
 ```bash
 cd <repo-root>
-swift run presence-native --seconds 30 --target MattPRO17
+swift run presence-native --seconds 30 --target ExampleBeacon
 ```
 
 第一次執行時，macOS 可能會要求允許終端機或執行檔使用 Bluetooth。
@@ -50,8 +52,8 @@ open PresenceNative.app --args --seconds 60 --all --log logs/native_ble.jsonl
 
 簡化版規則：
 
-- 工作日看到 `MattPRO17`，且 RSSI 強於門檻：當天上班事件觸發一次。
-- 工作日 `18:00` 後，曾看過強訊號 `MattPRO17`，且連續 10 分鐘沒有強訊號：當天下班事件觸發一次。
+- 工作日看到 `ExampleBeacon`，且 RSSI 強於門檻：當天上班事件觸發一次。
+- 工作日 `18:00` 後，曾看過強訊號 `ExampleBeacon`，且連續 10 分鐘沒有強訊號：當天下班事件觸發一次。
 - 本地狀態寫入 `logs/presence_state.json`，每日自動重置。
 
 先用 mock 打卡腳本驗證事件：
@@ -62,7 +64,7 @@ bash scripts/build_presence_app.sh
 chmod +x scripts/mock_timecard.sh
 open PresenceNative.app --args \
   --monitor \
-  --target MattPRO17 \
+  --target ExampleBeacon \
   --log <repo-root>/logs/native_ble.jsonl \
   --state <repo-root>/logs/presence_state.json \
   --arrive-command <repo-root>/scripts/mock_timecard.sh \
@@ -77,6 +79,18 @@ open PresenceNative.app --args \
 此腳本使用目前 Chrome 的登入狀態，不保存帳密。Chrome 需先開啟：
 
 `檢視 > 開發人員 > 允許 Apple 事件的 JavaScript`
+
+隔離回歸測試：`bash tests/test_operational_scripts.sh`。測試使用 mock 與暫存狀態，不會實際打卡；需 Node.js（內建測試工具，無套件依賴）及 Swift 工具鏈。
+
+正式流程使用 Chrome AppleScript。打卡請求顯示「打卡中」時會等待；逾時或探針錯誤即停止，不重新整理或再次點擊。成功須由當日完整秒級歷程證明：所有舊紀錄保留、恰新增一筆不同時間，且落在點擊至觀測的時間窗；月曆摘要變動不算新增。
+
+自動上班／下班每天各成功一次，以本機同日 `didArrive`／`didLeave` 完成旗標去重；使用者手動打過不會跳過本系統第一次自動事件。成功對帳後，完成旗標與解除結果不明保護同次原子寫入；重複偵測或重啟不再打，隔日重新計算。既有手動紀錄時，104 可保留首筆上班、只更新末筆下班，本次事件由 BLE 流程決定，仍須證明完整歷程真正新增一筆。
+
+`TIMECARD_EXISTING_ONLY=true` 僅供禁止新增的唯讀驗證，不用於正式自動流程；此模式才會核對既有網站紀錄後跳過，讀不到即停止。
+
+今日尚無時間時，必須有可見且日期吻合的今日明細明示「本日無打卡資料」才放行；明細關閉或資料未載入會停止。只有明確「打卡成功」回應才允許重載月曆；其他情況採唯讀回查，無法確認就保留結果不明狀態。
+
+既有紀錄日同樣需要可見的完整今日明細。重載後明細消失、跨台北午夜、時鐘偏差或事件欄位無法對應時保留結果不明，不重送；手動入口只接受可唯一對應到上班或下班欄位的新增。秒級 DOM 證據無法區分另一來源恰在同一時間窗新增同類打卡，本流程沒有伺服器請求識別碼可作更強的歸因。
 
 手動測試：
 
@@ -107,14 +121,16 @@ TIMECARD_REPORT_BIN="${TIMECARD_REPORT_BIN:-$NEWCLAWD_DIR/scripts/send_timecard_
   --detail "$DETAIL"
 ```
 
-如果 `TIMECARD_REPORT_BIN` 不存在或執行失敗，104check 只寫本地 fallback log：`logs/timecard_notify.jsonl`。通知失敗不會改寫打卡結果。
+如果 `TIMECARD_REPORT_BIN` 不存在、執行失敗或逾時，104check 會寫入 `logs/timecard_notify.jsonl` 並嘗試有界的本機通知。報告預設等候30秒，TERM寬限與最後讀取共3秒，本機通知最多再等5秒；整段子程序等待至多為設定秒數加8秒，另加啟動、檔案記錄與排程成本。通知失敗不會改寫打卡結果。
+
+逾時會回收原通知程序群組；脫離群組的子程序不保證已終止，會留下 `escaped_descendants_unverified` 診斷，但不再無限等待其 pipe。
 
 ## 正式流程
 
 上班：
 
-1. 用 `PresenceNative.app` 偵測 `MattPRO17`。
-2. 當 `MattPRO17` RSSI 強於 `-60`，視為到場。
+1. 用 `PresenceNative.app` 偵測 `ExampleBeacon`。
+2. 當 `ExampleBeacon` RSSI 強於 `-60`，視為到場。
 3. 執行 `TIMECARD_EVENT=arrive bash scripts/punch_104_chrome.sh`。
 4. 打卡結果交給 new clawd 回報。
 5. 上班打卡完成後，不持續掃描。
@@ -144,7 +160,7 @@ bash scripts/start_arrive_monitor.sh
 
 `start_arrive_monitor.sh` 只啟動上班偵測：偵測到到場並完成上班打卡後會停止，不會一路監控到下班。
 
-上班偵測預設只在 `09:00` 到 `10:00` 之間有效。`09:00` 後只要看到 `MattPRO17` 就會嘗試上班打卡，不再要求 RSSI 強於門檻；若到 `10:00` 仍未偵測到，當天上班偵測會停止，直到下班時段才再由 guard 補開下班偵測。
+上班偵測預設只在 `09:00` 到 `10:00` 之間有效。`09:00` 後只要看到 `ExampleBeacon` 就會嘗試上班打卡，不再要求 RSSI 強於門檻；若到 `10:00` 仍未偵測到，當天上班偵測會停止，直到下班時段才再由 guard 補開下班偵測。
 
 若 Chrome 關閉「允許 Apple 事件的 JavaScript」，通知會直接顯示「Chrome 壞掉」；若 104 session 失效，通知會顯示「104 登入失效」。這兩種錯誤都會立即停止 monitor 並寫入當日 blocked state，guard 不會重複拉起或洗通知。人工修復後執行：
 
@@ -173,11 +189,13 @@ bash scripts/start_leave_monitor.sh
 下班偵測會：
 
 - 標記今天已完成上班，避免重複觸發 arrive。
-- 從 `18:00` 起監控 `MattPRO17`。
+- 從 `18:00` 起監控 `ExampleBeacon`。
 - 若連續 `5` 分鐘沒有強訊號，觸發 `leave` 打卡。
 - 打卡結果仍交給 new clawd 回報。
 
 下班也使用同一套完成判定：打卡腳本成功結束後，才會標記 `didLeave=true` 並停止監測。
+
+啟動入口只清理本專案執行檔、argv模式及出生身份可確認的相反模式 monitor；同模式、未知與其他 checkout 的程序會保留。送出TERM後須確認退出才算清理成功，查詢或終止失敗會阻擋後續啟動。macOS 裸PID的身份檢查與signal不是原子操作，仍有最後一刻重用的競態限制。
 
 18:00 下班偵測由 macOS LaunchAgent 在平日自動啟動：
 
@@ -251,7 +269,7 @@ bash scripts/uninstall_arrive_monitor_launch_agent.sh
 
 ## 判斷原則
 
-- `MattPRO17` 是主要依據。
+- `ExampleBeacon` 是主要依據。
 - MacBook Air 只能當輔助訊號，避免 MacBook 留在公司時誤判本人也在。
 - 偵測穩定前，不接自動打卡。
 
@@ -284,7 +302,7 @@ active log 預設超過 20 MiB 時會先列為 rotation candidate；`--delete` �
 MAX_LOG_BYTES=10485760 bash scripts/cleanup_logs.sh --delete
 ```
 
-容量閘門預設同時限制 `logs/` 總量 100 MiB、檔案數 100，並要求工作磁碟至少保留 10% 可用空間。dry-run 偵測到任一超限時會回傳 exit 2；工作日 guard 會在每次 5 分鐘巡檢套用同一組限制，monitor 執行中超限會立即停止。可用 `MAX_TOTAL_BYTES`、`MAX_LOG_FILE_COUNT` 與 `MIN_FREE_PERCENT` 調整。
+容量閘門預設同時限制 `logs/` 總量 100 MiB、檔案數 100。內建卷使用 ai-core 既有原生容量感測，保留量為 `max(20 GiB, 10%)`；量測失敗也會拒絕。dry-run 偵測到任一超限時回傳 exit 2；工作日 guard 每 5 分鐘使用同一判定。`MIN_FREE_PERCENT` 只能提高，不可低於 10。
 
 ## Log Freshness 匯出
 
@@ -296,3 +314,5 @@ scripts/export_log_freshness.py
 ```
 
 輸出會寫到 `.work/log-freshness-exporter/summary.json`。若任何必要 log 缺失或過期，summary 會列出 `blockers` 並回傳非 0。
+
+公開資料處理、環境依賴與目前缺頁限制見 [公開來源說明](docs/publication.md)。

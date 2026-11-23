@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PLIST_PATH="$HOME/Library/LaunchAgents/com.mattkuo.104check.leave-monitor.plist"
-LABEL="com.mattkuo.104check.leave-monitor"
+PLIST_PATH="$HOME/Library/LaunchAgents/com.example.104check.leave-monitor.plist"
+LABEL="com.example.104check.leave-monitor"
 UID_VALUE="$(id -u)"
 
 /bin/launchctl bootout "gui/$UID_VALUE" "$PLIST_PATH" >/dev/null 2>&1 || true

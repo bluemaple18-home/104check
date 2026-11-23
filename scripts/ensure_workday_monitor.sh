@@ -15,6 +15,18 @@ PRESENCE_PGREP_BIN="${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}"
 PRESENCE_PKILL_BIN="${PRESENCE_PKILL_BIN:-/usr/bin/pkill}"
 CAPACITY_GUARD_SCRIPT="${CAPACITY_GUARD_SCRIPT:-$PROJECT_DIR/scripts/cleanup_logs.sh}"
 
+arrive_hour="${ARRIVE_START%:*}"
+arrive_minute="${ARRIVE_START#*:}"
+arrive_start_minutes=$((10#$arrive_hour * 60 + 10#$arrive_minute))
+
+arrive_cutoff_hour="${ARRIVE_CUTOFF%:*}"
+arrive_cutoff_minute="${ARRIVE_CUTOFF#*:}"
+arrive_cutoff_minutes=$((10#$arrive_cutoff_hour * 60 + 10#$arrive_cutoff_minute))
+
+checkout_hour="${CHECKOUT_START%:*}"
+checkout_minute="${CHECKOUT_START#*:}"
+checkout_start_minutes=$((10#$checkout_hour * 60 + 10#$checkout_minute))
+
 mkdir -p "$LOG_DIR"
 
 timestamp() {
@@ -40,8 +52,27 @@ if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   exit 0
 fi
 
+if [[ "$CURRENT_MINUTES" -lt "$checkout_start_minutes" ]]; then
+  expected_monitor_mode="arrive"
+else
+  expected_monitor_mode="leave"
+fi
+stale_cleanup="$(
+  PRESENCE_PGREP_BIN="$PRESENCE_PGREP_BIN" \
+  PRESENCE_KILL_BIN="${PRESENCE_KILL_BIN:-/bin/kill}" \
+  PRESENCE_PS_BIN="${PRESENCE_PS_BIN:-/bin/ps}" \
+    bash "$PROJECT_DIR/scripts/stop_mismatched_presence_monitor.sh" "$expected_monitor_mode"
+)"
+[[ -z "$stale_cleanup" ]] || log_line "$stale_cleanup"
+
 capacity_status=0
-if "$PRESENCE_PGREP_BIN" -x presence-native >/dev/null 2>&1; then
+pgrep_status=0
+"$PRESENCE_PGREP_BIN" -x presence-native >/dev/null 2>&1 || pgrep_status=$?
+if [[ "$pgrep_status" -ne 0 && "$pgrep_status" -ne 1 ]]; then
+  log_line "pgrep_failed status=$pgrep_status"
+  exit "$pgrep_status"
+fi
+if [[ "$pgrep_status" -eq 0 ]]; then
   capacity_output="$(bash "$CAPACITY_GUARD_SCRIPT" 2>&1)" || capacity_status=$?
   if [[ "$capacity_status" -ne 0 ]]; then
     capacity_detail="$(printf '%s\n' "$capacity_output" | tail -n 1)"
@@ -60,18 +91,6 @@ if [[ "$capacity_status" -ne 0 ]]; then
   exit 0
 fi
 
-arrive_hour="${ARRIVE_START%:*}"
-arrive_minute="${ARRIVE_START#*:}"
-arrive_start_minutes=$((10#$arrive_hour * 60 + 10#$arrive_minute))
-
-arrive_cutoff_hour="${ARRIVE_CUTOFF%:*}"
-arrive_cutoff_minute="${ARRIVE_CUTOFF#*:}"
-arrive_cutoff_minutes=$((10#$arrive_cutoff_hour * 60 + 10#$arrive_cutoff_minute))
-
-checkout_hour="${CHECKOUT_START%:*}"
-checkout_minute="${CHECKOUT_START#*:}"
-checkout_start_minutes=$((10#$checkout_hour * 60 + 10#$checkout_minute))
-
 if [[ "$CURRENT_MINUTES" -lt "$arrive_start_minutes" ]]; then
   log_line "skip before_arrive_start current=$CURRENT_MINUTES start=$arrive_start_minutes"
   exit 0
@@ -79,11 +98,13 @@ fi
 
 state_summary="$(
   if [[ -f "$STATE_PATH" ]]; then
-    /usr/bin/python3 - "$STATE_PATH" "$TODAY" <<'PY' || true
+    /usr/bin/python3 - "$STATE_PATH" "$TODAY" "$CURRENT_MINUTES" "$checkout_start_minutes" "$SCRIPT_DIR" <<'PY' || true
 import json
 import sys
 
-path, today = sys.argv[1], sys.argv[2]
+path, today, current_minutes, checkout_minutes, script_dir = sys.argv[1:]
+sys.path.insert(0, script_dir)
+from timecard_block import block_reason
 try:
     with open(path, "r", encoding="utf-8") as fh:
         state = json.load(fh)
@@ -94,11 +115,13 @@ except Exception:
 if state.get("date") != today:
     print("stale false false -")
 else:
+    event = "Arrive" if int(current_minutes) < int(checkout_minutes) else "Leave"
+    reason = block_reason(state, today, event.lower())
     print(
         "today",
         str(state.get("didArrive") is True).lower(),
         str(state.get("didLeave") is True).lower(),
-        str(state.get("automationBlockedReason") or "-"),
+        str(reason or "-"),
     )
 PY
   else

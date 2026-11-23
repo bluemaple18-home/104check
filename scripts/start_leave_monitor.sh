@@ -6,8 +6,9 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG_DIR="$PROJECT_DIR/logs"
 STATE_PATH="$LOG_DIR/presence_state.json"
 NATIVE_LOG="$LOG_DIR/native_ble.jsonl"
+CAPACITY_GUARD_SCRIPT="${CAPACITY_GUARD_SCRIPT:-$PROJECT_DIR/scripts/cleanup_logs.sh}"
 
-TARGET="${TARGET_BEACON_NAME:-MattPRO17}"
+TARGET="${TARGET_BEACON_NAME:-ExampleBeacon}"
 ABSENCE_MINUTES="${ABSENCE_MINUTES:-5}"
 CHECKOUT_START="${CHECKOUT_START:-18:00}"
 RSSI_THRESHOLD="${RSSI_THRESHOLD:--60}"
@@ -22,32 +23,31 @@ if skip_result="$(bash "$PROJECT_DIR/scripts/is_skip_date.sh" "$TODAY")"; then
   exit 0
 fi
 
-blocked_reason="$(
-  if [[ -f "$STATE_PATH" ]]; then
-    /usr/bin/python3 - "$STATE_PATH" "$TODAY" <<'PY'
-import json
-import sys
-
-path, today = sys.argv[1:]
-try:
-    with open(path, encoding="utf-8") as handle:
-        state = json.load(handle)
-except Exception:
-    raise SystemExit
-
-if state.get("date") == today:
-    print(str(state.get("automationBlockedReason") or ""))
-PY
-  fi
-)"
+blocked_reason="$(python3 "$SCRIPT_DIR/timecard_block.py" "$STATE_PATH" "$TODAY" leave --completed)"
 if [[ -n "$blocked_reason" ]]; then
   printf 'leave_monitor_blocked reason=%s\n' "$blocked_reason"
   exit 0
 fi
 
-if /usr/bin/pgrep -x presence-native >/dev/null 2>&1; then
+bash "$PROJECT_DIR/scripts/stop_mismatched_presence_monitor.sh" leave
+
+pgrep_status=0
+"${PRESENCE_PGREP_BIN:-/usr/bin/pgrep}" -x presence-native >/dev/null 2>&1 || pgrep_status=$?
+if [[ "$pgrep_status" -eq 0 ]]; then
   printf 'leave_monitor_already_running target=%s\n' "$TARGET"
   exit 0
+fi
+if [[ "$pgrep_status" -ne 1 ]]; then
+  printf 'pgrep_failed status=%s\n' "$pgrep_status" >&2
+  exit "$pgrep_status"
+fi
+
+# 容量拒絕或感測失敗時，保留原 state 且不得啟動。
+capacity_status=0
+capacity_output="$(bash "$CAPACITY_GUARD_SCRIPT" 2>&1)" || capacity_status=$?
+if [[ "$capacity_status" -ne 0 ]]; then
+  printf 'leave_monitor_blocked capacity_guard status=%s detail=%s\n' "$capacity_status" "$capacity_output"
+  exit "$capacity_status"
 fi
 
 NOW_ISO="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"

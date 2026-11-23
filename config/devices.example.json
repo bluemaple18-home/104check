@@ -2,12 +2,17 @@
   "targets": [
     {
       "id": "iphone",
-      "names": ["MattPRO17", "MattPRO17.local"],
+      "names": [
+        "ExampleBeacon",
+        "ExampleBeacon.local"
+      ],
       "role": "primary"
     },
     {
       "id": "macbook_air",
-      "names": ["郭家維的 MacBook Air"],
+      "names": [
+        "範例使用者的 MacBook Air"
+      ],
       "role": "secondary"
     }
   ]

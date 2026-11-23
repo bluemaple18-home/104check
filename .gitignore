@@ -6,3 +6,10 @@ logs/
 __pycache__/
 *.pyc
 .DS_Store
+.tools/
+
+# 本機產物實際自公開歷史移除，此處防止後續誤加入
+.ai/
+tasks/
+*.app/
+config/devices.local.json

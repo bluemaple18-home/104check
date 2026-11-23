@@ -5,8 +5,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG_DIR="$PROJECT_DIR/logs"
 LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
-PLIST_PATH="$LAUNCH_AGENTS_DIR/com.mattkuo.104check.session-check.plist"
-LABEL="com.mattkuo.104check.session-check"
+PLIST_PATH="$LAUNCH_AGENTS_DIR/com.example.104check.session-check.plist"
+LABEL="com.example.104check.session-check"
 WRAPPER="$PROJECT_DIR/scripts/check_104_session.sh"
 STDOUT_LOG="$LOG_DIR/launchd.session_check.stdout.log"
 STDERR_LOG="$LOG_DIR/launchd.session_check.stderr.log"
@@ -32,6 +32,14 @@ cat >"$PLIST_PATH" <<PLIST
   <array>
     <dict>
       <key>Weekday</key>
+      <integer>1</integer>
+      <key>Hour</key>
+      <integer>9</integer>
+      <key>Minute</key>
+      <integer>5</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key>
       <integer>2</integer>
       <key>Hour</key>
       <integer>9</integer>
@@ -64,11 +72,11 @@ cat >"$PLIST_PATH" <<PLIST
     </dict>
     <dict>
       <key>Weekday</key>
-      <integer>6</integer>
+      <integer>1</integer>
       <key>Hour</key>
-      <integer>9</integer>
+      <integer>17</integer>
       <key>Minute</key>
-      <integer>5</integer>
+      <integer>50</integer>
     </dict>
     <dict>
       <key>Weekday</key>
@@ -97,14 +105,6 @@ cat >"$PLIST_PATH" <<PLIST
     <dict>
       <key>Weekday</key>
       <integer>5</integer>
-      <key>Hour</key>
-      <integer>17</integer>
-      <key>Minute</key>
-      <integer>50</integer>
-    </dict>
-    <dict>
-      <key>Weekday</key>
-      <integer>6</integer>
       <key>Hour</key>
       <integer>17</integer>
       <key>Minute</key>
