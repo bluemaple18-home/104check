@@ -1,7 +1,7 @@
 // 與 production main.swift 一起編譯；不複製判斷方法、不啟動藍牙。
 let testRoot = URL(fileURLWithPath: CommandLine.arguments[1])
 let iso = ISO8601DateFormatter()
-let capturedEvent = try JSONDecoder().decode(ScanEvent.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+let syntheticEvent = try JSONDecoder().decode(ScanEvent.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
 var failures = 0
 func check(_ condition: Bool, _ message: String) {
     if !condition { print("FAIL \(message)"); failures += 1 }
@@ -71,7 +71,7 @@ do {
     s.receive(f.event(name: "Other")); s.receive(f.event(127)); s.receive(f.event(-128))
     check(f.calls() == 0, "錯誤 target／無效或弱 RSSI 不觸發")
     check(try f.state().lastSeenAt == nil, "無效事件不更新 lastSeenAt")
-    s.receive(capturedEvent)
+    s.receive(syntheticEvent)
     check(f.calls() == 1, "09:32:15 RSSI=-86 到班")
     check(try f.state().didArrive, "成功才標記到班")
     f.now.addTimeInterval(300); s.receive(f.event()); f.scanner().receive(f.event())
@@ -84,7 +84,7 @@ do {
         let f = try Fixture("unknown-\(event)", exitCode: 24, arrived: event == "leave", lastSeen: "2026-10-13T09:55:00Z")
         if event == "leave" { f.at("18:00:00") }
         let s = f.scanner()
-        if event == "arrive" { s.receive(capturedEvent) } else { s.evaluateDeparture() }
+        if event == "arrive" { s.receive(syntheticEvent) } else { s.evaluateDeparture() }
         let recorded = try f.state()
         check(event == "arrive" ? recorded.punchOutcomeUnknownArrive == true : recorded.punchOutcomeUnknownLeave == true, "exit24 持久化 \(event) unknown")
         check(event == "arrive" ? !recorded.didArrive : !recorded.didLeave, "exit24 不標記成功")

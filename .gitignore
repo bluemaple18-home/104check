@@ -11,3 +11,9 @@ __pycache__/
 # 本機驗收原始輸出與回退副本；版本庫只保留整合摘要。
 .ai/receipts/*
 !.ai/receipts/104-integration-20261013.md
+
+# 本機產物實際自公開歷史移除，此處防止後續誤加入
+.ai/
+tasks/
+*.app/
+config/devices.local.json

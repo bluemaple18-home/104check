@@ -314,3 +314,5 @@ scripts/export_log_freshness.py
 ```
 
 輸出會寫到 `.work/log-freshness-exporter/summary.json`。若任何必要 log 缺失或過期，summary 會列出 `blockers` 並回傳非 0。
+
+公開資料處理、環境依賴與目前缺頁限制見 [公開來源說明](docs/publication.md)。
