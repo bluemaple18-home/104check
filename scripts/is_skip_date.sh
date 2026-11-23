@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+SKIP_DATES_PATH="${SKIP_DATES_PATH:-$(git -C "$PROJECT_DIR" config --local --get presence.skipDatesPath 2>/dev/null || true)}"
 SKIP_DATES_PATH="${SKIP_DATES_PATH:-$PROJECT_DIR/config/skip_dates.txt}"
 CHECK_DATE="${1:-${CHECK_DATE:-$(date +"%Y-%m-%d")}}"
 

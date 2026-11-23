@@ -23,6 +23,7 @@ CURRENT_MINUTES=600 TODAY=2026-07-03 "$ROOT_DIR/scripts/start_arrive_monitor.sh"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$ROOT_DIR/tests/test_export_log_freshness.py"
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$ROOT_DIR/tests/test_launch_agent_weekdays.py"
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$ROOT_DIR/tests/test_local_settings.py"
 bash "$ROOT_DIR/tests/test_punch_failure_control.sh"
 bash "$ROOT_DIR/tests/test_session_failure_control.sh"
 bash "$ROOT_DIR/tests/test_cleanup_logs.sh"

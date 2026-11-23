@@ -10,7 +10,8 @@ CAPACITY_GUARD_SCRIPT="${CAPACITY_GUARD_SCRIPT:-$PROJECT_DIR/scripts/cleanup_log
 TODAY="${TODAY:-$(date +"%Y-%m-%d")}"
 CURRENT_MINUTES="${CURRENT_MINUTES:-$((10#$(date +"%H") * 60 + 10#$(date +"%M")))}"
 
-TARGET="${TARGET_BEACON_NAME:-ExampleBeacon}"
+TARGET="${TARGET_BEACON_NAME:-$(git -C "$PROJECT_DIR" config --local --get presence.targetName 2>/dev/null || true)}"
+TARGET="${TARGET:-ExampleBeacon}"
 RSSI_THRESHOLD="${RSSI_THRESHOLD:--127}"
 ARRIVE_START="${ARRIVE_START:-09:00}"
 ARRIVE_CUTOFF="${ARRIVE_CUTOFF:-10:00}"

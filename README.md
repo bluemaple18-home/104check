@@ -48,6 +48,14 @@ bash scripts/build_presence_app.sh
 open PresenceNative.app --args --seconds 60 --all --log logs/native_ble.jsonl
 ```
 
+## 本機設定約定
+
+兩個 `start_*_monitor.sh` 的目標依序採用非空的 `TARGET_BEACON_NAME`、`git config --local presence.targetName`，最後為 `ExampleBeacon`。`is_skip_date.sh` 依序採用非空的 `SKIP_DATES_PATH`、`presence.skipDatesPath`，最後為專案內的 `config/skip_dates.txt`。路徑含空白時請加引號；自訂相對路徑以呼叫時的工作目錄為準，建議設定絕對路徑。
+
+八個 launch agent 安裝／移除入口的 label 前綴依序採用非空的 `PRESENCE_LAUNCH_LABEL_PREFIX`、`presence.launchLabelPrefix`，最後為 `com.example.104check`；label 與 plist 檔名使用同一前綴，安裝與移除時應使用相同設定。上述 Git 設定均從腳本所屬專案的本機設定讀取；無 repo、無設定或空值皆回退預設。
+
+`probe_presence.py` 預設優先讀取專案內存在的 `config/devices.local.json`，否則讀取 `config/devices.example.json`；明確傳入 `--config` 可覆寫。`config/devices.local.json` 與 `config/skip_dates.local.txt` 均已忽略，不應放入 Git；後者須透過上述路徑設定指定才會使用。本機值請以 `git config --local presence.<名稱> <值>` 設定，不修改公開範例。
+
 ## 常駐判斷規則
 
 簡化版規則：

@@ -13,3 +13,4 @@ __pycache__/
 tasks/
 *.app/
 config/devices.local.json
+config/skip_dates.local.txt

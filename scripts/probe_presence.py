@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_CONFIG = Path("config/devices.example.json")
+CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
+LOCAL_CONFIG = CONFIG_DIR / "devices.local.json"
+DEFAULT_CONFIG = LOCAL_CONFIG if LOCAL_CONFIG.is_file() else CONFIG_DIR / "devices.example.json"
 SERVICE_TYPES = [
     "_airdrop._tcp",
     "_companion-link._tcp",
