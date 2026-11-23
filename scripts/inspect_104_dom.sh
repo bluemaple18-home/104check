@@ -89,9 +89,6 @@ cat > "$JS_FILE" <<'JS'
     title: document.title,
     bodyHasPunch: document.body.innerText.includes(punchText),
     iframeCount: document.querySelectorAll("iframe").length,
-    dailyViews: Array.from(document.querySelectorAll(".dailyView")).map((el) => el.outerHTML.slice(0, 16000)),
-    todayTargets: Array.from(document.querySelectorAll(".date.today .date-panel-text")).map((el) => el.outerHTML),
-    historyNodes: Array.from(document.querySelectorAll(".dailyView, .dailyView .viewDate, .dailyView .clockInSection, .dailyView .clockIn .time, .dailyView .clockOut .time, .dailyView .timeItem, .dailyView .timeItem .time")).map((el) => ({cls:el.className,text:el.innerText,rect:{w:el.getBoundingClientRect().width,h:el.getBoundingClientRect().height},display:getComputedStyle(el).display,visibility:getComputedStyle(el).visibility})),
     matches: items.filter((item) => item.contains).slice(-120)
   });
 })()

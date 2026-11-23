@@ -242,6 +242,7 @@ test("沒有確認視窗且原明細快取不更新，獨立唯讀頁對帳而�
   assert.equal(r.browser.pendingReloads,0);
   assert.ok(r.browser.freshReads>0);
   assert.equal(r.record.verification,"calendar_recorded");
+  assert.equal(r.browser.resolutions,1);
 });
 
 test("leave 保留完整歷程，新增秒級紀錄須對應下班欄位", () => {
@@ -474,14 +475,6 @@ test("同一分頁切到請假模組，即使有打卡按鈕也不點", () => {
   assert.equal(r.browser.clicks,0);
   assert.equal(r.browser.confirmClicks,0);
 });
-test("無確認視窗的獨立明細仍使用首次選定分頁", () => {
-  const r=runCase({hasDialog:false,requireFresh:true});
-  assert.equal(r.exit,0,JSON.stringify(r));
-  assert.ok(r.browser.freshReads>0);
-  assert.equal(r.browser.resolutions,1);
-  assert.equal(r.browser.clicks,1);
-});
-
 for (const event of ["arrive", "leave"]) {
   for (const blockedEvent of ["arrive", "leave"]) {
     test(`點擊前 ${blockedEvent} 明細失敗只阻擋同事件 ${event}`, () => {

@@ -80,6 +80,7 @@ time.sleep(15)
                 elapsed = time.monotonic() - start
                 self.assertLess(elapsed, 8.5)
                 self.assertEqual(wrapper.returncode, 0, output)
+                self.assertTrue((root / 'local.pid').is_file(), '通知失敗後必須執行本機 fallback')
                 record = json.loads((root / "logs/timecard_notify.jsonl").read_text())
                 self.assertEqual(record['notify_status'], 'missing_report_bin' if missing else
                                  'report_failed' if mode == 'local' else 'report_timeout', record)
