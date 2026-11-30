@@ -14,7 +14,7 @@ class LaunchAgentWeekdayTests(unittest.TestCase):
     def test_workdays_and_existing_times(self):
         cases = {
             "arrive_monitor": ("arrive-monitor", [(9, 0)]),
-            "leave_monitor": ("leave-monitor", [(18, 0)]),
+            "leave_monitor": ("leave-monitor", [(19, 10)]),
             "session_check": ("session-check", [(9, 5), (17, 50)]),
         }
         for entry, (label, times) in cases.items():

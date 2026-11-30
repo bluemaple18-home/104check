@@ -61,7 +61,7 @@ open PresenceNative.app --args --seconds 60 --all --log logs/native_ble.jsonl
 簡化版規則：
 
 - 工作日看到 `ExampleBeacon`，且 RSSI 強於門檻：當天上班事件觸發一次。
-- 工作日 `18:00` 後，曾看過強訊號 `ExampleBeacon`，且連續 10 分鐘沒有強訊號：當天下班事件觸發一次。
+- 工作日 `19:10` 後，曾看過強訊號 `ExampleBeacon`，且連續 5 分鐘沒有強訊號：當天下班事件觸發一次。
 - 本地狀態寫入 `logs/presence_state.json`，每日自動重置。
 
 先用 mock 打卡腳本驗證事件：
@@ -78,7 +78,7 @@ open PresenceNative.app --args \
   --arrive-command <repo-root>/scripts/mock_timecard.sh \
   --leave-command <repo-root>/scripts/mock_timecard.sh \
   --absence-minutes 5 \
-  --checkout-start 18:00 \
+  --checkout-start 19:10 \
   --present-rssi-threshold -60
 ```
 
@@ -197,7 +197,7 @@ bash scripts/start_leave_monitor.sh
 下班偵測會：
 
 - 標記今天已完成上班，避免重複觸發 arrive。
-- 從 `18:00` 起監控 `ExampleBeacon`。
+- 從 `19:10` 起監控 `ExampleBeacon`。
 - 若連續 `5` 分鐘沒有強訊號，觸發 `leave` 打卡。
 - 打卡結果仍交給 new clawd 回報。
 
@@ -205,14 +205,14 @@ bash scripts/start_leave_monitor.sh
 
 啟動入口只清理本專案執行檔、argv模式及出生身份可確認的相反模式 monitor；同模式、未知與其他 checkout 的程序會保留。送出TERM後須確認退出才算清理成功，查詢或終止失敗會阻擋後續啟動。macOS 裸PID的身份檢查與signal不是原子操作，仍有最後一刻重用的競態限制。
 
-18:00 下班偵測由 macOS LaunchAgent 在平日自動啟動：
+19:10 下班偵測由 macOS LaunchAgent 在平日自動啟動：
 
 ```bash
 cd <repo-root>
 bash scripts/install_leave_monitor_launch_agent.sh
 ```
 
-這會安裝使用者層級的 `LaunchAgent`，在「你已登入 macOS 桌面」的前提下，平日 18:00 自動執行下班偵測。它不需要開著 Codex。
+這會安裝使用者層級的 `LaunchAgent`，在「你已登入 macOS 桌面」的前提下，平日 19:10 自動執行下班偵測。它不需要開著 Codex。
 
 注意限制：
 
@@ -244,14 +244,14 @@ CHECKIN_HOUR=8 CHECKIN_MINUTE=45 bash scripts/install_arrive_monitor_launch_agen
 
 上班偵測會在偵測到到場後自動停止；若當天一直沒到場，會在 `10:00` 停止。可用 `ARRIVE_START` / `ARRIVE_CUTOFF` 調整有效窗口；可用 `RSSI_THRESHOLD` 覆蓋「只要看得到就算」的預設門檻。
 
-如果你要防呆，不想只靠 `09:15` 與 `18:00` 那兩個單點觸發，請再安裝工作日守門員：
+如果你要防呆，不想只靠 `09:15` 與 `19:10` 那兩個單點觸發，請再安裝工作日守門員：
 
 ```bash
 cd <repo-root>
 bash scripts/install_workday_guard_launch_agent.sh
 ```
 
-這個 guard 會在已登入的 macOS session 中每 5 分鐘巡檢一次。`09:00` 到 `10:00` 之間若尚未完成上班，會補拉上班偵測；`10:00` 後到下班前不再補打上班。18:00 後若尚未完成下班，會補拉下班偵測。每次巡檢也會執行 log 容量閘門；超過門檻時不啟動 monitor，若 monitor 已執行則立即停止並把原因寫入 `logs/workday_guard.log`。
+這個 guard 會在已登入的 macOS session 中每 5 分鐘巡檢一次。`09:00` 到 `10:00` 之間若尚未完成上班，會補拉上班偵測；`10:00` 後到下班前不再補打上班。19:10 後若尚未完成下班，會補拉下班偵測。每次巡檢也會執行 log 容量閘門；超過門檻時不啟動 monitor，若 monitor 已執行則立即停止並把原因寫入 `logs/workday_guard.log`。
 
 單日請假 / 停打：
 

@@ -11,7 +11,7 @@ CAPACITY_GUARD_SCRIPT="${CAPACITY_GUARD_SCRIPT:-$PROJECT_DIR/scripts/cleanup_log
 TARGET="${TARGET_BEACON_NAME:-$(git -C "$PROJECT_DIR" config --local --get presence.targetName 2>/dev/null || true)}"
 TARGET="${TARGET:-ExampleBeacon}"
 ABSENCE_MINUTES="${ABSENCE_MINUTES:-5}"
-CHECKOUT_START="${CHECKOUT_START:-18:00}"
+CHECKOUT_START="${CHECKOUT_START:-19:10}"
 RSSI_THRESHOLD="${RSSI_THRESHOLD:--60}"
 LEAVE_TIMEOUT_MINUTES="${LEAVE_TIMEOUT_MINUTES:-900}"
 LEAVE_COMMAND="${LEAVE_COMMAND:-$PROJECT_DIR/scripts/punch_104_chrome.sh}"
@@ -53,7 +53,7 @@ fi
 
 NOW_ISO="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
-# 下班偵測從 18:00 才啟動；保留既有狀態，只補上班完成標記。
+# 下班偵測從 19:10 才啟動；保留既有狀態，只補上班完成標記。
 /usr/bin/python3 - "$STATE_PATH" "$TODAY" "$NOW_ISO" <<'PY'
 import json
 import os

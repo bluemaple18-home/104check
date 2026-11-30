@@ -22,10 +22,10 @@ final class Fixture {
         try "#!/bin/bash\n[[ \"$TIMECARD_AUTOMATIC\" == true ]] || exit 99\nprintf '%s\\n' \"$TIMECARD_EVENT\" >> \"${TIMECARD_STATE_PATH}.calls\"\nexit \(exitCode)\n".write(to: commandURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: commandURL.path)
     }
-    func scanner(threshold: Int = -127) -> BluetoothScanner {
+    func scanner(threshold: Int = -127, checkoutStart: String = "18:00") -> BluetoothScanner {
         BluetoothScanner(seconds: 60, targetNameFragments: ["ExampleBeacon"], logPath: dir.appendingPathComponent("events.jsonl").path,
             monitorMode: true, statePath: stateURL.path, arriveCommand: commandURL.path, leaveCommand: commandURL.path,
-            absenceMinutes: 5, checkoutStart: "18:00", presentRSSIThreshold: threshold,
+            absenceMinutes: 5, checkoutStart: checkoutStart, presentRSSIThreshold: threshold,
             stopAfterArrive: true, stopAfterLeave: true, monitorTimeoutMinutes: nil,
             clock: { self.now }, startBluetooth: false)
     }
@@ -116,6 +116,18 @@ do {
     nextDay.evaluateDeparture(); nextDay.evaluateDeparture()
     leave.scanner(threshold: -60).evaluateDeparture()
     check(leave.calls() == 3, "隔日到班與下班各一次；下班重複 tick／重建不重打")
+    // 正式19:10時段：收訊後滿五分鐘才打，重建也不重送。
+    let late = try Fixture("leave-1910", arrived: true)
+    let lateScanner = late.scanner(threshold: -60, checkoutStart: "19:10")
+    late.at("19:04:00"); lateScanner.receive(late.event(-60))
+    late.at("19:09:59"); lateScanner.evaluateDeparture()
+    check(late.calls() == 0, "19:10前即使缺訊號滿五分鐘也不打")
+    late.at("19:10:00"); lateScanner.receive(late.event(-60))
+    late.at("19:14:59"); lateScanner.evaluateDeparture()
+    check(late.calls() == 0, "19:10離場後299秒不打")
+    late.at("19:15:00"); lateScanner.evaluateDeparture(); lateScanner.evaluateDeparture()
+    late.scanner(threshold: -60, checkoutStart: "19:10").evaluateDeparture()
+    check(late.calls() == 1, "19:10離場後300秒只打一次")
     let refresh = try Fixture("strong-refresh", arrived: true)
     let rs = refresh.scanner(threshold: -60)
     refresh.at("18:00:00"); rs.receive(refresh.event(-60))

@@ -18,7 +18,7 @@ export PRESENCE_PGREP_BIN="$TMP/bin/pgrep" PRESENCE_PKILL_BIN="$TMP/bin/pkill"
 export CAPACITY_GUARD_SCRIPT="$TMP/scripts/cleanup_logs.sh"
 failures=0
 for key in punchOutcomeUnknownArrive punchOutcomeUnknownLeave; do
-  for scenario in start_arrive_monitor:572:Arrive start_leave_monitor:1080:Leave ensure_workday_monitor:572:Arrive ensure_workday_monitor:1080:Leave; do
+  for scenario in start_arrive_monitor:572:Arrive start_leave_monitor:1150:Leave ensure_workday_monitor:572:Arrive ensure_workday_monitor:1150:Leave; do
     IFS=: read -r entry minutes event <<< "$scenario"
     printf '{"date":"2026-10-13","didArrive":false,"didLeave":false,"%s":true}\n' "$key" > "$TMP/logs/presence_state.json"
     cp "$TMP/logs/presence_state.json" "$TMP/before.json"
@@ -39,11 +39,26 @@ assert json.load(open(sys.argv[1]))[sys.argv[2]] is True
 PY_STATE
   done
 done
+# 下班時段邊界：18:00、19:09 不啟動；19:10 起保留五分鐘離場參數。
+for minutes in 1080 1149 1150 1151; do
+  printf '{"date":"2026-10-13","didArrive":true,"didLeave":false}\n' > "$TMP/logs/presence_state.json"
+  cp "$TMP/logs/presence_state.json" "$TMP/before.json"
+  : > "$CALLS"
+  CURRENT_MINUTES="$minutes" bash "$TMP/scripts/ensure_workday_monitor.sh" > "$TMP/output"
+  if [[ "$minutes" -lt 1150 ]]; then
+    [[ ! -s "$CALLS" ]]
+    cmp -s "$TMP/before.json" "$TMP/logs/presence_state.json"
+  else
+    [[ "$(wc -l < "$CALLS" | tr -d ' ')" == 1 ]]
+    grep -q -- '--absence-minutes 5 --checkout-start 19:10' "$CALLS"
+  fi
+done
+printf 'PASS 下班19:10時段邊界與五分鐘離場參數\n'
 # 三入口共用相同事件 scope 契約；僅操作暫存 state 與 mock。
 for reason in calendar_baseline_not_ready calendar_probe_error login_required chrome_javascript_disabled page_contract_broken; do
   for scope in Arrive Leave; do
     for legacy in scoped unique both neither missing empty; do
-      for scenario in start_arrive_monitor:572:Arrive start_leave_monitor:1080:Leave ensure_workday_monitor:572:Arrive ensure_workday_monitor:1080:Leave; do
+      for scenario in start_arrive_monitor:572:Arrive start_leave_monitor:1150:Leave ensure_workday_monitor:572:Arrive ensure_workday_monitor:1150:Leave; do
         IFS=: read -r entry minutes event <<< "$scenario"
         /usr/bin/python3 - "$TMP/logs/presence_state.json" "$reason" "$scope" "$legacy" <<'PY_SCOPE'
 import json, sys
@@ -87,7 +102,7 @@ assert 'punchOutcomeUnknownLeave' not in s
 assert 0 <= (datetime.now(timezone.utc) - datetime.fromisoformat(s['lastSeenAt'].replace('Z', '+00:00'))).total_seconds() < 10
 PY
 [[ "$(wc -l < "$CALLS" | tr -d ' ')" == 1 ]]
-grep -q -- '--absence-minutes 5 --checkout-start 18:00 --present-rssi-threshold -60' "$CALLS"
+grep -q -- '--absence-minutes 5 --checkout-start 19:10 --present-rssi-threshold -60' "$CALLS"
 printf '{"date":"2026-10-13","didArrive":false,"didLeave":false,"punchOutcomeUnknownArrive":false,"punchOutcomeUnknownLeave":false}\n' > "$TMP/logs/presence_state.json"
 : > "$CALLS"
 CURRENT_MINUTES=572 bash "$TMP/scripts/start_arrive_monitor.sh" > "$TMP/output"

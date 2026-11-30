@@ -268,7 +268,7 @@ printf '4242\\n'
         (self.root / 'mock.json').write_text(json.dumps(state))
         (self.root / 'calls').write_text('')
         (self.root / 'logs/presence_state.json').write_text('{"date":"2026-10-15","didArrive":false,"didLeave":false}')
-        self.env['CURRENT_MINUTES'] = '1080' if expected == 'leave' else '572'
+        self.env['CURRENT_MINUTES'] = '1150' if expected == 'leave' else '572'
         start = time.monotonic()
         result = subprocess.run(['bash', str(self.root / 'scripts' / (entry + '.sh')), expected],
                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=12)
