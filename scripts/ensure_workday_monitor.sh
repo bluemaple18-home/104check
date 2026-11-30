@@ -37,6 +37,12 @@ log_line() {
   printf '%s %s\n' "$(timestamp)" "$1" >>"$RUN_LOG"
 }
 
+# 首頁恢復獨立於打卡時段；失敗仍繼續原有 guard。
+if [[ -f "$SCRIPT_DIR/ensure_chrome_home.py" ]]; then
+  chrome_home_output="$(/usr/bin/python3 -B "$SCRIPT_DIR/ensure_chrome_home.py" --report 2>&1)" || true
+  [[ -z "$chrome_home_output" ]] || log_line "$chrome_home_output"
+fi
+
 weekday="${WEEKDAY:-$(date +"%u")}"
 if [[ "$weekday" -ge 6 ]]; then
   log_line "skip weekend"

@@ -253,6 +253,37 @@ bash scripts/install_workday_guard_launch_agent.sh
 
 這個 guard 會在已登入的 macOS session 中每 5 分鐘巡檢一次。`09:00` 到 `10:00` 之間若尚未完成上班，會補拉上班偵測；`10:00` 後到下班前不再補打上班。19:10 後若尚未完成下班，會補拉下班偵測。每次巡檢也會執行 log 容量閘門；超過門檻時不啟動 monitor，若 monitor 已執行則立即停止並把原因寫入 `logs/workday_guard.log`。
 
+### 選用原生 Chrome 首頁恢復
+
+既有本機 `git config --local presence.chromeProfileName` 有設定時，guard 每輪會先執行 `scripts/ensure_chrome_home.py --report`。未設定時完全停用、不新增 log。這個接點獨立於週末、停打日期與當日打卡狀態；只恢復首頁，不登入、不執行網頁 JavaScript、不按打卡、不改 presence state，也不另裝 extension 或排程。補頁失敗仍繼續原本 guard。
+
+Chrome 必須已執行。helper 只對 System Events 原生 AX 完整標題以精確 ` - Google Chrome - 設定檔名稱` 後綴挑出的目標視窗，與 Chrome 一般視窗的網站標題關聯；允許網站標題後的原生 ` - 屬於「群組名」群組` 裝飾。每個目標 AX 視窗必須唯一對上 Chrome 視窗，且 active tab title 與 window name 相同；目標標題跨視窗重名或關聯不明即停止。其他設定檔的群組、重名新分頁或無痕視窗不會阻擋已可辨識的目標。指定設定檔沒有視窗時，只能精確選取原生「設定檔」或 `Profiles` 選單的同名項目，並重新驗證。這條路徑可能短暫把 Chrome 切到前景，完成或一般錯誤時恢復原前景 app。
+
+指定設定檔任何分頁已有 HTTPS `pro.104.com.tw/psc2`（可有尾斜線、查詢參數只含一個或重複同值 `m=b`）或 `bsignin.104.com.tw` 就不新增；其他設定檔的分頁不算。建立前重新檢查，最多新增一頁。建立後再核對；若同時出現另一個符合條件的首頁，只以本輪 created reference 與字串相容的 tab ID，回收自己新建、ID 未曾出現在原頁且 URL 仍精確為本輪 `https://pro.104.com.tw/psc2` 的頁面。保留手動頁、原有頁及其他頁；新頁導航目的地改變（含導向登入頁）、URL／identity 讀取不明時也保留，不以 loading 狀態猜測。只還原本輪操作的 target active index，不重設 foreign 視窗的 active index；原前景為 Chrome 時，切 profile 後按原 window ID 還原該視窗到前方。
+
+helper 只取既有 `logs/.punch_104.lock` 的 mkdir 鎖並以獨占建立的 PID 檔寫入自身 PID；鎖已存在一律略過，不清 stale／foreign 鎖。若 PID 寫入因 ENOSPC 等錯誤中斷，只有原自建目錄 identity 仍相同時才清理無 PID 的空目錄；寫入未完成的空／部分 PID 還須符合自建檔案 inode 與預期 PID 前綴才清理；已完成寫入則必須仍為完整自身 PID。目錄／PID inode 被換掉或內容為 foreign 時保留。建立前呼叫既有 `cleanup_logs.sh` dry-run 容量閘門，不帶 `--delete`。所有子命令各有 20 秒上限，每輪最多 inspect／ensure 兩個 native 子命令；timeout／TERM 會先終止並回收自己的 native 子程序，再只釋放自己仍持有的鎖。強制終止 native 時無法保證 JXA 的 UI 還原 finally 已執行；下一輪會重新檢查分頁，避免盲目重建。
+
+現場只讀檢查（不取鎖、不開頁、不切 profile）：
+
+```bash
+cd <repo-root>
+python3 -B scripts/ensure_chrome_home.py --inspect
+python3 -B scripts/ensure_chrome_home.py --profile 測試工作 --inspect
+```
+
+`--profile` 只覆寫該次呼叫，不讀寫 git config；可在本機 opt-in 尚未啟用前先做指定 profile 的檢查與手動 no-op 驗證。不帶此參數才採用 git local 設定。部分安裝缺 helper 時，guard 略過此接點，保留原行為。
+
+一般執行時 existing／closed／busy 保持安靜，建立成功及具體錯誤才有短輸出。guard 使用 `--report`，在既有 `workday_guard.log` 留一筆 `chrome_home existing`、`created`、`busy`、`chrome_closed`、`profile_unavailable` 或具體錯誤；此接點沿用既有 log 容量上限，不另存 state／log。
+
+離線測試已接入 `tests/test_operational_scripts.sh`；亦可單獨執行：
+
+```bash
+python3 -B -m unittest discover -s tests -p 'test_ensure_chrome_home.py' -v
+node tests/test_ensure_chrome_home.cjs
+```
+
+測試以真正 helper 入口攔截外部命令，並用 mock `Application` 執行原始 JXA；timeout／TERM 另以自建子程序驗證先回收後解鎖。這些結果不代表實機 TCC／AX／選單已驗收；正式啟用前仍需在既有 launchd guard 的實際環境驗證已頁 no-op、受控缺頁恢復、防重複與自然週期紀錄。
+
 單日請假 / 停打：
 
 ```bash
