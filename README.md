@@ -257,7 +257,7 @@ bash scripts/install_workday_guard_launch_agent.sh
 
 既有本機 `git config --local presence.chromeProfileName` 有設定時，guard 每輪會先執行 `scripts/ensure_chrome_home.py --report`。未設定時完全停用、不新增 log。這個接點獨立於週末、停打日期與當日打卡狀態；只恢復首頁，不登入、不執行網頁 JavaScript、不按打卡、不改 presence state，也不另裝 extension 或排程。補頁失敗仍繼續原本 guard。
 
-Chrome 必須已執行。helper 只對 System Events 原生 AX 完整標題以精確 ` - Google Chrome - 設定檔名稱` 後綴挑出的目標視窗，與 Chrome 一般視窗的網站標題關聯；允許網站標題後的原生 ` - 屬於「群組名」群組` 裝飾。每個目標 AX 視窗必須唯一對上 Chrome 視窗，且 active tab title 與 window name 相同；目標標題跨視窗重名或關聯不明即停止。其他設定檔的群組、重名新分頁或無痕視窗不會阻擋已可辨識的目標。指定設定檔沒有視窗時，只能精確選取原生「設定檔」或 `Profiles` 選單的同名項目，並重新驗證。這條路徑可能短暫把 Chrome 切到前景，完成或一般錯誤時恢復原前景 app。
+Chrome 必須已執行。helper 只對 System Events 原生 AX 完整標題以精確 ` - Google Chrome - 設定檔名稱` 後綴挑出的目標視窗，與 Chrome 一般視窗的網站標題關聯；允許網站標題後的原生 ` - 屬於「群組名」群組` 裝飾。每個目標 AX 視窗必須唯一對上 Chrome 視窗，且 active tab title 與 window name 相同（僅允許已觀測的 window name ` 🔊`，以及 AX 標題的 ` - 高記憶體用量 - 整數 MB` 裝飾；未知裝飾、其他語言／單位與 canonical title 跨設定檔碰撞仍停止）；目標標題跨視窗重名或關聯不明即停止；active/window title 真不一致時，window name 仍參與碰撞檢查，不能被排除後讓其他設定檔的同名窗獲選。其他設定檔的群組、重名新分頁或無痕視窗不會阻擋已可辨識的目標。指定設定檔沒有視窗時，只能精確選取原生「設定檔」或 `Profiles` 選單的同名項目，並重新驗證。這條路徑可能短暫把 Chrome 切到前景，完成或一般錯誤時恢復原前景 app。
 
 指定設定檔任何分頁已有 HTTPS `pro.104.com.tw/psc2`（可有尾斜線、查詢參數只含一個或重複同值 `m=b`）或 `bsignin.104.com.tw` 就不新增；其他設定檔的分頁不算。建立前重新檢查，最多新增一頁。建立後再核對；若同時出現另一個符合條件的首頁，只以本輪 created reference 與字串相容的 tab ID，回收自己新建、ID 未曾出現在原頁且 URL 仍精確為本輪 `https://pro.104.com.tw/psc2` 的頁面。保留手動頁、原有頁及其他頁；新頁導航目的地改變（含導向登入頁）、URL／identity 讀取不明時也保留，不以 loading 狀態猜測。只還原本輪操作的 target active index，不重設 foreign 視窗的 active index；原前景為 Chrome 時，切 profile 後按原 window ID 還原該視窗到前方。
 

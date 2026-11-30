@@ -25,7 +25,7 @@ function scenario(options = {}) {
     return tab;
   }
   function addWindow(row) {
-    const tabs = row.urls.map(url => makeTab(url, row.title));
+    const tabs = row.urls.map(url => makeTab(url, row.activeTitle ?? row.title));
     let activeIndex = 1;
     const win = {id: () => String(windows.indexOf(win) + 1), mode: () => row.mode || 'normal',
       name: () => row.title, tabs: () => tabs, activeTab: () => tabs[0],
@@ -205,5 +205,105 @@ check('原Chrome foreign前景還原精確window，foreign active index不重設
   assert(!s.events.includes('active:別人'));
   assert(!s.events.includes('active:別人2'));
 });
+// 實機已觀測的 AX 記憶體與 Chrome 喇叭裝飾，各自及組合都應保留已有首頁。
+for (const [name, windowSuffix, axSuffix] of [
+  ['高記憶體', '', ' - 高記憶體用量 - 805 MB'],
+  ['喇叭', ' 🔊', ''],
+  ['兩者組合', ' 🔊', ' - 高記憶體用量 - 805 MB']
+]) {
+  check('原生裝飾已有頁 no-op：' + name, () => {
+    const s = scenario({windows: [{title: '文件' + windowSuffix, activeTitle: '文件',
+      profile: '測試工作', urls: [HOME]}],
+      ax: ['文件' + axSuffix + ' - Google Chrome - 測試工作']});
+    assert(!s.error, s.error?.stack);
+    assert.equal(s.result.status, 'existing');
+    assert.deepEqual(s.events, ['app:Google Chrome', 'app:System Events']);
+    assert.equal(s.windows[0].tabs().length, 1);
+  });
+}
+for (const memory of ['1', '806', '12345']) {
+  check('記憶體整數可變 ' + memory, () => {
+    const s = scenario({windows: [{title: '文件 🔊', activeTitle: '文件', profile: '測試工作', urls: [HOME]}],
+      ax: ['文件 - 高記憶體用量 - ' + memory + ' MB - Google Chrome - 測試工作']});
+    assert.equal(s.result.status, 'existing');
+    assert.deepEqual(s.events, ['app:Google Chrome', 'app:System Events']);
+  });
+}
+for (const [name, windowTitle, activeTitle, head] of [
+  ['未知 AX', '文件', '文件', '文件 - 未知'],
+  ['記憶體 spoof', '文件', '文件', '文件 - 高記憶體用量 - 805 MB evil'],
+  ['記憶體換行', '文件', '文件', '文件 - 高記憶體用量 - 805 MB\n'],
+  ['記憶體單位', '文件', '文件', '文件 - 高記憶體用量 - 805 GB'],
+  ['記憶體語言', '文件', '文件', '文件 - High memory usage - 805 MB'],
+  ['記憶體小數', '文件', '文件', '文件 - 高記憶體用量 - 805.5 MB'],
+  ['記憶體任意值', '文件', '文件', '文件 - 高記憶體用量 - many MB'],
+  ['記憶體與群組未觀測組合', '文件', '文件', '文件 - 高記憶體用量 - 805 MB - 屬於「研究」群組'],
+  ['AX 喇叭未觀測', '文件 🔊', '文件', '文件 🔊'],
+  ['window 未知', '文件 - 未知', '文件', '文件'],
+  ['window 喇叭 spoof', '文件 🔊 evil', '文件', '文件'],
+  ['window 雙喇叭', '文件 🔊 🔊', '文件', '文件'],
+  ['window 記憶體未觀測', '文件 - 高記憶體用量 - 805 MB', '文件', '文件'],
+  ['active 真不一致', '文件 🔊', '不同文件', '文件 - 高記憶體用量 - 805 MB'],
+  ['window 真不一致', '不同文件 🔊', '文件', '文件 - 高記憶體用量 - 805 MB'],
+  ['群組 spoof', '文件', '文件', '文件 - 屬於「研究」群組 evil'],
+  ['群組換行', '文件', '文件', '文件 - 屬於「研究」群組\n']
+]) {
+  check('裝飾不確定停止：' + name, () => {
+    const s = scenario({windows: [{title: windowTitle, activeTitle, profile: '測試工作', urls: [HOME]}],
+      ax: [head + ' - Google Chrome - 測試工作']});
+    assert(!s.error, s.error?.stack);
+    assert.equal(s.result.status, 'ambiguous');
+    assert.deepEqual(s.events, ['app:Google Chrome', 'app:System Events']);
+  });
+}
+for (const profile of ['測試工作', '別人']) {
+  for (const suffix of ['', ' 🔊', ' - 未知']) {
+    check('canonical 重名含不同裝飾停止 ' + profile + suffix, () => {
+      const s = scenario({windows: [
+        {title: '文件 🔊', activeTitle: '文件', profile: '測試工作', urls: [HOME]},
+        {title: '文件' + suffix, activeTitle: '文件', profile, urls: ['https://example.org']}
+      ], ax: ['文件 - 高記憶體用量 - 805 MB - Google Chrome - 測試工作']});
+      assert.equal(s.result.status, 'ambiguous');
+      assert.deepEqual(s.events, ['app:Google Chrome', 'app:System Events']);
+    });
+  }
+}
+check('裝飾不放寬 profile 完整後綴', () => {
+  const s = scenario({phase: 'inspect', windows: [
+    {title: '文件 🔊', activeTitle: '文件', profile: '測試工作其他', urls: [HOME]}
+  ], ax: ['文件 - 高記憶體用量 - 805 MB - Google Chrome - 測試工作其他']});
+  assert.equal(s.result.status, 'profile_missing');
+  assert.deepEqual(s.events, ['app:Google Chrome', 'app:System Events']);
+});
+check('不同 canonical 含原生裝飾不影響跨視窗首頁', () => {
+  const s = scenario({windows: [
+    {title: '新分頁', profile: '測試工作', urls: ['chrome://newtab/']},
+    {title: '文件 🔊', activeTitle: '文件', profile: '測試工作', urls: [HOME]},
+    {title: '其他 🔊', activeTitle: '其他', profile: '別人', urls: ['https://example.org']}
+  ], ax: ['新分頁 - Google Chrome - 測試工作',
+           '文件 - 高記憶體用量 - 805 MB - Google Chrome - 測試工作',
+           '其他 - Google Chrome - 別人']});
+  assert.equal(s.result.status, 'existing');
+  assert.deepEqual(s.events, ['app:Google Chrome', 'app:System Events']);
+});
+// 不一致的目標 window name 仍是身分線索，不能消失後讓 foreign 同名窗獲選。
+for (const windowSuffix of ['', ' 🔊']) {
+  for (const axSuffix of ['', ' - 屬於「研究」群組', ' - 高記憶體用量 - 805 MB']) {
+    for (const phase of ['inspect', 'ensure']) {
+      for (const foreignHome of [false, true]) {
+        check('真不一致與 foreign 重名組合停止 ' + JSON.stringify([windowSuffix, axSuffix, phase, foreignHome]), () => {
+          const s = scenario({phase, windows: [
+            {title: '文件' + windowSuffix, activeTitle: '不同文件', profile: '測試工作', urls: ['https://example.org']},
+            {title: '文件' + windowSuffix, activeTitle: '文件', profile: '別人', urls: [foreignHome ? HOME : 'https://example.org']}
+          ], ax: ['文件' + axSuffix + ' - Google Chrome - 測試工作',
+                   '文件' + axSuffix + ' - Google Chrome - 別人']});
+          assert(!s.error, s.error?.stack);
+          assert.equal(s.result.status, 'ambiguous');
+          assert.deepEqual(s.events, ['app:Google Chrome', 'app:System Events']);
+        });
+      }
+    }
+  }
+}
 console.log('TOTAL ' + count);
 if (failures) {console.error('FAILED ' + failures); process.exitCode = 1;}

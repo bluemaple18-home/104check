@@ -5,7 +5,17 @@ function isHome(url) {
 }
 
 function inspectChrome(chrome, process, profile) {
-    var windows = chrome.windows().filter(function (w) { return w.mode() === 'normal'; });
+    function matchesAXTitle(title, head) {
+        if (!title || head.slice(0, title.length) !== title) return false;
+        var decoration = head.slice(title.length);
+        var allowed = /^(?: - 屬於「.+」群組| - 高記憶體用量 - [0-9]+ MB)?$/.exec(decoration);
+        return allowed !== null && allowed[0] === decoration;
+    }
+    var windows = chrome.windows().filter(function (w) { return w.mode() === 'normal'; }).map(function (w) {
+        var title = w.activeTab().title();
+        var name = w.name();
+        return {window: w, title: title, name: name, verified: !!title && (name === title || name === title + ' 🔊')};
+    });
     var suffix = ' - Google Chrome - ' + profile;
     var axNames = process.windows().map(function (w) { return w.name(); }).filter(function (name) {
         return name.slice(-suffix.length) === suffix;
@@ -14,13 +24,17 @@ function inspectChrome(chrome, process, profile) {
     for (var i = 0; i < axNames.length; i++) {
         var head = axNames[i].slice(0, -suffix.length);
         var matches = windows.filter(function (w) {
-            var title = w.name();
-            return title && (head === title || (head.indexOf(title) === 0 &&
-                /^ - 屬於「.+」群組$/.test(head.slice(title.length))));
+            // active 與 window name 都保留為候選線索；不一致不能消除跨 profile 碰撞。
+            var titles = [w.title, w.name];
+            if (typeof w.name === 'string' && w.name.slice(-3) === ' 🔊') titles.push(w.name.slice(0, -3));
+            return titles.some(function (title) {
+                return matchesAXTitle(title, head);
+            });
         });
-        if (matches.length !== 1 || targets.indexOf(matches[0]) !== -1 ||
-                matches[0].activeTab().title() !== matches[0].name()) return {status: 'ambiguous'};
-        targets.push(matches[0]);
+        if (matches.length !== 1 || targets.indexOf(matches[0].window) !== -1) return {status: 'ambiguous'};
+        // 未驗證的同名候選也不能被略過；未知裝飾不得消除跨 profile 碰撞。
+        if (!matches[0].verified || !matchesAXTitle(matches[0].title, head)) return {status: 'ambiguous'};
+        targets.push(matches[0].window);
     }
     // 只驗目標 AX 視窗；其他設定檔的群組、重名或無痕視窗不構成阻擋。
     for (var j = 0; j < targets.length; j++) {
