@@ -618,7 +618,7 @@ calendar_snapshot() {
       -e 'set tabUrl to URL of t' \
       -e 'if (id of t as text) is "'"$TARGET_TAB_ID"'" and (my isHomeURL(tabUrl)) then' \
     -e 'set t to tab id "'"$TARGET_TAB_ID"'" of w' \
-      -e 'if "'"$reload"'" = "true" then set URL of t to tabUrl' \
+      -e 'if "'"$reload"'" = "true" then set URL of t to "https://pro.104.com.tw/psc2"' \
       -e 'repeat 20 times' \
       -e 'if loading of t is false then exit repeat' \
       -e 'delay 1' \

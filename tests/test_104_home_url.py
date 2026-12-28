@@ -8,6 +8,31 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class HomeURLTest(unittest.TestCase):
+    def test_reload_uses_canonical_home_without_repeating_query(self):
+        source = (ROOT/'scripts/punch_104_chrome.sh').read_text()
+        function = source.split('calendar_snapshot() {', 1)[1].split('\n}', 1)[0]
+        harness = '''SCRIPT_DIR="$1"
+CALENDAR_JS_FILE=/dev/null
+TARGET_TAB_ID=123
+osascript() { printf '%s\\n' "$@"; }
+calendar_snapshot() {'''+function+'''\n}
+calendar_snapshot "$2"
+'''
+        for reload in ('true', 'false'):
+            args = subprocess.run(['/bin/bash', '-c', harness, 'fixture', str(ROOT/'scripts'), reload],
+                                  capture_output=True, text=True, check=True).stdout.splitlines()
+            navigation = next(line for line in args if 'then set URL of t' in line)
+            for original in ('https://pro.104.com.tw/psc2?m=b', 'https://pro.104.com.tw/psc2?m=b&m=b'):
+                # 僅將Chrome物件替換成record，真正執行產出的AppleScript條件與目的地。
+                script = '\n'.join(['set tabUrl to "'+original+'"',
+                    'set t to {destination:"'+original+'"}',
+                    navigation.replace('URL of t', 'destination of t'), 'return destination of t'])
+                result = subprocess.run(['/usr/bin/osascript', '-e', script],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(),
+                                 'https://pro.104.com.tw/psc2' if reload == 'true' else original)
+
     def test_home_redirect_and_other_modules(self):
         cases = {
             'https://pro.104.com.tw/psc2': True,
